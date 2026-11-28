@@ -1,8 +1,14 @@
 import { SynapseApiClient } from './api.js';
 import { reconcile } from './diff.js';
-import { WorkspaceManager, StoredWorkspace, DEFAULT_WORKSPACE_ID, DEFAULT_WORKSPACE_NAME } from './workspaces.js';
+import {
+  WorkspaceManager,
+  StoredWorkspace,
+  DEFAULT_WORKSPACE_ID,
+  DEFAULT_WORKSPACE_NAME,
+  isSafeWebUrl,
+} from './workspaces.js';
 import { exportToStgFormat, importFromStgFormat } from './stg-adapter.js';
-import { exportToSynapseFormat, importFromSynapseFormat } from './backup-format.js';
+import { exportToSynapseFormat, importFromSynapseFormat, sanitizeTabUrl } from './backup-format.js';
 import { initContextMenus, setupContextMenus } from './menus.js';
 import { updateActionIcon } from './action-icon.js';
 import { determineSyncAction, isNonSyncUrl, evaluateSessionMissingTabs, LocalTabSummary } from './sync-action.js';
@@ -19,9 +25,46 @@ const DEFAULT_SETTINGS: SynapseSettings = {
 };
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-let isApplyingRemoteDiff = false;
+let remoteDiffLockCount = 0;
 let hasCompletedInitialPull = false;
 let memorySessionActive = false;
+let listenersRegistered = false;
+
+let syncQueue: Promise<void> = Promise.resolve();
+
+function enqueueSyncOperation<T>(op: () => Promise<T>): Promise<T> {
+  const next = syncQueue.then(op, op);
+  syncQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function acquireRemoteDiffLock(): void {
+  remoteDiffLockCount++;
+}
+
+async function releaseRemoteDiffLock(
+  delayMs: number = 0,
+  onReleased?: () => void | Promise<void>
+): Promise<void> {
+  if (delayMs > 0) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, delayMs);
+    });
+  }
+
+  remoteDiffLockCount = Math.max(0, remoteDiffLockCount - 1);
+
+  if (onReleased) {
+    try {
+      await onReleased();
+    } catch (err) {
+      console.warn('[SynapseTab] Error in lock release callback:', err);
+    }
+  }
+}
 
 async function isBrowserSessionActive(): Promise<boolean> {
   try {
@@ -51,11 +94,68 @@ let currentStatus: SyncStatus = {
 };
 
 const MAX_DEBUG_LOGS = 250;
+const DEBUG_LOG_FLUSH_DELAY_MS = 2000;
 let debugLogs: DebugLogEntry[] = [];
+let debugLogFlushTimer: ReturnType<typeof setTimeout> | null = null;
 const serviceStartTime = Date.now();
 let currentTabCount = 0;
 let lastLoggedTabCount = 0;
 const knownNonSyncTabIds = new Set<number>();
+
+function redactUrlForLog(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    }
+    return `${parsed.protocol}//[redacted]`;
+  } catch {
+    return rawUrl.split('?')[0].split('#')[0];
+  }
+}
+
+function sanitizeLogString(input: string): string {
+  const firstLine = input.includes('\n    at ') ? input.split('\n')[0] : input;
+  return firstLine.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => redactUrlForLog(match));
+}
+
+function sanitizeDebugDetails(details: any): any {
+  if (details === undefined || details === null) return details;
+  if (details instanceof Error) {
+    return { name: details.name, message: sanitizeLogString(details.message || 'Error') };
+  }
+  if (typeof details === 'string') {
+    return sanitizeLogString(details);
+  }
+  if (Array.isArray(details)) {
+    return details.map((item) => sanitizeDebugDetails(item));
+  }
+  if (typeof details === 'object') {
+    const out: Record<string, any> = {};
+    for (const key of Object.keys(details)) {
+      if (key === 'stack' || key === 'syncSecret') continue;
+      out[key] = sanitizeDebugDetails(details[key]);
+    }
+    return out;
+  }
+  return details;
+}
+
+function scheduleDebugLogFlush(): void {
+  if (debugLogFlushTimer) return;
+  debugLogFlushTimer = setTimeout(() => {
+    debugLogFlushTimer = null;
+    browser.storage.local.set({ debug_logs: debugLogs }).catch(() => {});
+  }, DEBUG_LOG_FLUSH_DELAY_MS);
+}
+
+async function flushDebugLogs(): Promise<void> {
+  if (debugLogFlushTimer) {
+    clearTimeout(debugLogFlushTimer);
+    debugLogFlushTimer = null;
+  }
+  await browser.storage.local.set({ debug_logs: debugLogs }).catch(() => {});
+}
 
 async function loadStoredLogs(): Promise<void> {
   try {
@@ -93,11 +193,14 @@ function addDebugLog(
   };
   lastLoggedTabCount = currentTabCount;
 
+  const sanitizedMessage = sanitizeLogString(message);
+  const sanitizedDetails = sanitizeDebugDetails(details);
+
   let mergedDetails: any;
-  if (details !== undefined && typeof details === 'object' && details !== null && !Array.isArray(details)) {
-    mergedDetails = { ...details, tabCountChange: tabCountInfo };
-  } else if (details !== undefined) {
-    mergedDetails = { payload: details, tabCountChange: tabCountInfo };
+  if (sanitizedDetails !== undefined && typeof sanitizedDetails === 'object' && sanitizedDetails !== null && !Array.isArray(sanitizedDetails)) {
+    mergedDetails = { ...sanitizedDetails, tabCountChange: tabCountInfo };
+  } else if (sanitizedDetails !== undefined) {
+    mergedDetails = { payload: sanitizedDetails, tabCountChange: tabCountInfo };
   } else {
     mergedDetails = { tabCountChange: tabCountInfo };
   }
@@ -107,7 +210,7 @@ function addDebugLog(
     timestamp: Date.now(),
     level,
     category,
-    message,
+    message: sanitizedMessage,
     details: JSON.stringify(mergedDetails, null, 2),
   };
 
@@ -116,31 +219,37 @@ function addDebugLog(
     debugLogs = debugLogs.slice(-MAX_DEBUG_LOGS);
   }
 
-  browser.storage.local.set({ debug_logs: debugLogs }).catch(() => { });
+  scheduleDebugLogFlush();
 
   const prefix = `[SynapseTab ${level.toUpperCase()}][${category}][tabs: ${tabCountInfo.current} (${tabCountInfo.delta})]`;
   if (level === 'error') {
-    console.error(prefix, message, mergedDetails);
+    console.error(prefix, sanitizedMessage, mergedDetails);
   } else if (level === 'warn') {
-    console.warn(prefix, message, mergedDetails);
+    console.warn(prefix, sanitizedMessage, mergedDetails);
   } else {
-    console.log(prefix, message, mergedDetails);
+    console.log(prefix, sanitizedMessage, mergedDetails);
   }
 }
 
 async function getDebugDiagnostics(): Promise<DebugDiagnostics> {
-  const settings = await loadSettings();
-  const localVer = await getLocalVersionState();
-  const activeWs = await WorkspaceManager.getActiveWorkspaceId();
-  const storedWs = await WorkspaceManager.getStoredWorkspaces();
-  const allTabs = await browser.tabs.query({ currentWindow: true });
+  const [settings, localVer, wsState, allTabs] = await Promise.all([
+    loadSettings(),
+    getLocalVersionState(),
+    WorkspaceManager.getWorkspacesAndActiveId(),
+    browser.tabs.query({ currentWindow: true }),
+  ]);
+
+  const redactedSettings: SynapseSettings = {
+    ...settings,
+    syncSecret: '',
+  };
 
   return {
     status: currentStatus,
     localVersionState: localVer,
-    settings,
-    activeWorkspaceId: activeWs,
-    workspacesCount: storedWs.length,
+    settings: redactedSettings,
+    activeWorkspaceId: wsState.activeWorkspaceId,
+    workspacesCount: wsState.workspaces.length,
     tabsCount: allTabs.length,
     uptimeSeconds: Math.floor((Date.now() - serviceStartTime) / 1000),
     userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'Firefox',
@@ -154,11 +263,17 @@ interface LocalVersionState {
   initialSyncCompleted?: boolean;
 }
 
+let cachedSettings: SynapseSettings | null = null;
+let cachedLocalVersionState: LocalVersionState | null = null;
+
 async function getLocalVersionState(): Promise<LocalVersionState> {
+  if (cachedLocalVersionState) {
+    return { ...cachedLocalVersionState };
+  }
   const data = await browser.storage.local.get(['local_version_state']);
   if (data.local_version_state) {
     const existing = data.local_version_state;
-    return {
+    const normalized: LocalVersionState = {
       version: existing.version ?? 0,
       updatedAt: existing.updatedAt ?? 0,
       hasLocalChanges: Boolean(existing.hasLocalChanges),
@@ -166,6 +281,8 @@ async function getLocalVersionState(): Promise<LocalVersionState> {
         (existing.version ?? 0) > 0 || (existing.updatedAt ?? 0) > 0
       ),
     };
+    cachedLocalVersionState = normalized;
+    return { ...normalized };
   }
   const initial: LocalVersionState = {
     version: 0,
@@ -173,23 +290,28 @@ async function getLocalVersionState(): Promise<LocalVersionState> {
     hasLocalChanges: false,
     initialSyncCompleted: false,
   };
+  cachedLocalVersionState = initial;
   await browser.storage.local.set({ local_version_state: initial });
-  return initial;
+  return { ...initial };
 }
 
 async function setLocalVersionState(state: Partial<LocalVersionState>): Promise<void> {
   const current = await getLocalVersionState();
   const updated: LocalVersionState = { ...current, ...state };
+  cachedLocalVersionState = updated;
   await browser.storage.local.set({ local_version_state: updated });
 }
 
 /**
- * Loads extension configuration from local storage.
+ * Loads extension configuration from local storage (with in-memory caching).
  */
 async function loadSettings(): Promise<SynapseSettings> {
+  if (cachedSettings) {
+    return { ...cachedSettings };
+  }
   const data = await browser.storage.local.get(['settings']);
   if (data.settings) {
-    return {
+    const normalized: SynapseSettings = {
       ...DEFAULT_SETTINGS,
       ...data.settings,
       userId: data.settings.userId || 'default',
@@ -197,9 +319,12 @@ async function loadSettings(): Promise<SynapseSettings> {
         ? data.settings.debounceDelayMs
         : DEFAULT_DEBOUNCE_DELAY_MS,
     };
+    cachedSettings = normalized;
+    return { ...normalized };
   }
-  await browser.storage.local.set({ settings: DEFAULT_SETTINGS });
-  return DEFAULT_SETTINGS;
+  cachedSettings = { ...DEFAULT_SETTINGS };
+  await browser.storage.local.set({ settings: cachedSettings });
+  return { ...cachedSettings };
 }
 
 /**
@@ -216,9 +341,10 @@ async function updateStatus(statusUpdate: Partial<SyncStatus>): Promise<void> {
  */
 async function recordLocalChange(): Promise<number> {
   const versionState = await getLocalVersionState();
-  const nextVersion = versionState.hasLocalChanges
-    ? Math.max(versionState.version, 1)
-    : versionState.version + 1;
+  if (versionState.hasLocalChanges) {
+    return Math.max(versionState.version, 1);
+  }
+  const nextVersion = versionState.version + 1;
   const now = Math.floor(Date.now() / 1000);
 
   await setLocalVersionState({
@@ -234,12 +360,17 @@ async function recordLocalChange(): Promise<number> {
  * Sets status to 'pending' while waiting for debounce.
  */
 async function triggerPushSync(): Promise<void> {
-  if (isApplyingRemoteDiff || !hasCompletedInitialPull) {
+  if (remoteDiffLockCount > 0 || !hasCompletedInitialPull) {
     return;
   }
 
-  await recordLocalChange();
-  await updateStatus({ state: 'pending', errorMessage: null });
+  const versionState = await getLocalVersionState();
+  const alreadyPending = currentStatus.state === 'pending' && versionState.hasLocalChanges;
+
+  if (!alreadyPending) {
+    await recordLocalChange();
+    await updateStatus({ state: 'pending', errorMessage: null });
+  }
 
   if (debounceTimer) {
     clearTimeout(debounceTimer);
@@ -257,18 +388,20 @@ async function triggerPushSync(): Promise<void> {
 }
 
 /**
- * Pushes local state to backend.
+ * Executes local state push to backend (single-flight queued via pushSync).
  */
-async function pushSync(forceIncrement = false): Promise<void> {
-  if (isApplyingRemoteDiff) return;
+async function executePushSync(forceIncrement = false): Promise<void> {
+  if (remoteDiffLockCount > 0) return;
 
   let versionToPush = 1;
   let updatedAtToPush = Math.floor(Date.now() / 1000);
 
   try {
     await updateStatus({ state: 'syncing', errorMessage: null });
-    const settings = await loadSettings();
-    const versionState = await getLocalVersionState();
+    const [settings, versionState] = await Promise.all([
+      loadSettings(),
+      getLocalVersionState(),
+    ]);
 
     versionToPush = versionState.version;
     updatedAtToPush = versionState.updatedAt || Math.floor(Date.now() / 1000);
@@ -301,6 +434,7 @@ async function pushSync(forceIncrement = false): Promise<void> {
     if (totalTabs === 0) {
       console.warn('[SynapseTab] Aborting pushSync: total tab count across all workspaces is 0. Window is closing or empty.');
       addDebugLog('warn', 'sync', 'Aborted pushSync: total tab count across all workspaces is 0 (window closing or empty).');
+      await updateStatus({ state: 'idle', errorMessage: null });
       return;
     }
 
@@ -331,29 +465,34 @@ async function pushSync(forceIncrement = false): Promise<void> {
       updatedAt: updatedAtToPush,
       hasLocalChanges: true,
     });
-    addDebugLog('error', 'push', `Push sync failed: ${err.message}`, err.stack || err);
+    addDebugLog('error', 'push', `Push sync failed: ${err?.message || String(err)}`);
     await updateStatus({
       state: 'error',
-      errorMessage: err.message || 'Push sync failed',
+      errorMessage: err?.message || 'Push sync failed',
     });
   }
 }
 
 /**
- * Pulls remote state from backend and executes reconciliation.
- * @param isInitial Whether this is the bootstrap pull on extension/browser startup.
- * @param preloadedRemoteState Optional pre-fetched remote snapshot.
+ * Queued pushSync wrapper ensuring serialized execution.
  */
-async function pullSync(isInitial: boolean = false, preloadedRemoteState?: SyncPayload): Promise<void> {
-  if (isApplyingRemoteDiff) return;
+function pushSync(forceIncrement = false): Promise<void> {
+  return enqueueSyncOperation(() => executePushSync(forceIncrement));
+}
+
+/**
+ * Executes remote pull and reconciliation (single-flight queued via pullSync).
+ */
+async function executePullSync(_isInitial: boolean = false, preloadedRemoteState?: SyncPayload): Promise<void> {
+  if (remoteDiffLockCount > 0) return;
 
   try {
     const settings = await loadSettings();
     const remoteState = preloadedRemoteState ?? (await SynapseApiClient.fetchRemoteState(settings));
 
     if (!remoteState) {
-      // Nothing remote yet, push initial local snapshot
-      await pushSync();
+      // Nothing remote yet, push initial local snapshot within the same queued slot
+      await executePushSync();
       return;
     }
 
@@ -375,13 +514,12 @@ async function pullSync(isInitial: boolean = false, preloadedRemoteState?: SyncP
 
     if (hasChanges) {
       // Apply plan with lock to avoid listener loops
-      isApplyingRemoteDiff = true;
+      acquireRemoteDiffLock();
       try {
         await WorkspaceManager.applyExecutionPlan(plan);
       } finally {
         // Allow tab events and DOM to settle before releasing lock
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        isApplyingRemoteDiff = false;
+        await releaseRemoteDiffLock(600);
         await refreshTabCount();
       }
     }
@@ -406,13 +544,20 @@ async function pullSync(isInitial: boolean = false, preloadedRemoteState?: SyncP
       { version: remoteState.version, updatedAt: remoteState.updated_at }
     );
   } catch (err: any) {
-    addDebugLog('error', 'pull', `Pull sync failed: ${err.message}`, err.stack || err);
+    addDebugLog('error', 'pull', `Pull sync failed: ${err?.message || String(err)}`);
     await updateStatus({
       state: 'error',
-      errorMessage: err.message || 'Pull sync failed',
+      errorMessage: err?.message || 'Pull sync failed',
     });
     throw err;
   }
+}
+
+/**
+ * Queued pullSync wrapper ensuring serialized execution.
+ */
+function pullSync(isInitial: boolean = false, preloadedRemoteState?: SyncPayload): Promise<void> {
+  return enqueueSyncOperation(() => executePullSync(isInitial, preloadedRemoteState));
 }
 
 /**
@@ -422,14 +567,17 @@ async function pullSync(isInitial: boolean = false, preloadedRemoteState?: SyncP
  */
 function setupTabListeners(): void {
   const onTabChange = () => {
-    if (!isApplyingRemoteDiff) {
+    if (hasCompletedInitialPull && remoteDiffLockCount === 0) {
       triggerPushSync();
     }
   };
 
   browser.tabs.onCreated.addListener(async (tab) => {
+    if (!hasCompletedInitialPull || remoteDiffLockCount > 0) {
+      return;
+    }
     currentTabCount++;
-    if (tab.id !== undefined && !isApplyingRemoteDiff) {
+    if (tab.id !== undefined) {
       await WorkspaceManager.getOrAssignTabUuid(tab.id);
       const activeWs = await WorkspaceManager.getActiveWorkspaceId();
       await WorkspaceManager.setTabWorkspaceId(tab.id, activeWs);
@@ -446,6 +594,10 @@ function setupTabListeners(): void {
   });
 
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!hasCompletedInitialPull || remoteDiffLockCount > 0) {
+      return;
+    }
+
     const effectiveUrl = changeInfo.url || tab?.url;
 
     if (isNonSyncUrl(effectiveUrl)) {
@@ -457,13 +609,26 @@ function setupTabListeners(): void {
 
     // Only react to significant user/content updates (url, meaningful title change, pinned)
     if (changeInfo.url || (changeInfo.title && changeInfo.title !== 'New Tab') || changeInfo.pinned !== undefined) {
-      addDebugLog('info', 'tabs', `Tab updated: ${effectiveUrl || 'page'} [Tab #${tabId}]`);
+      const safeUrlForLog = effectiveUrl ? redactUrlForLog(effectiveUrl) : 'page';
+      addDebugLog('info', 'tabs', `Tab updated: ${safeUrlForLog} [Tab #${tabId}]`);
       onTabChange();
     }
   });
 
   browser.tabs.onRemoved.addListener((tabId, removeInfo) => {
     currentTabCount = Math.max(0, currentTabCount - 1);
+    WorkspaceManager.clearTabCache(tabId);
+    const wasKnownNonSync = knownNonSyncTabIds.has(tabId);
+    knownNonSyncTabIds.delete(tabId);
+
+    if (currentTabCount === 0) {
+      knownNonSyncTabIds.clear();
+      WorkspaceManager.clearTabCache();
+    }
+
+    if (!hasCompletedInitialPull || remoteDiffLockCount > 0) {
+      return;
+    }
 
     if (removeInfo && removeInfo.isWindowClosing) {
       // Entire window is closing (Firefox exiting or closing window). Cancel debounce timer!
@@ -471,7 +636,6 @@ function setupTabListeners(): void {
         clearTimeout(debounceTimer);
         debounceTimer = null;
       }
-      knownNonSyncTabIds.delete(tabId);
       return;
     }
 
@@ -483,8 +647,7 @@ function setupTabListeners(): void {
       return;
     }
 
-    if (knownNonSyncTabIds.has(tabId)) {
-      knownNonSyncTabIds.delete(tabId);
+    if (wasKnownNonSync) {
       addDebugLog('info', 'tabs', `Ignored tab removal for non-sync page [Tab #${tabId}]`);
       return;
     }
@@ -494,6 +657,9 @@ function setupTabListeners(): void {
   });
 
   browser.tabs.onMoved.addListener((tabId, _moveInfo) => {
+    if (!hasCompletedInitialPull || remoteDiffLockCount > 0) {
+      return;
+    }
     if (knownNonSyncTabIds.has(tabId)) {
       return;
     }
@@ -501,6 +667,9 @@ function setupTabListeners(): void {
   });
 
   browser.tabs.onActivated.addListener(async (activeInfo) => {
+    if (!hasCompletedInitialPull || remoteDiffLockCount > 0) {
+      return;
+    }
     if (knownNonSyncTabIds.has(activeInfo.tabId)) {
       return;
     }
@@ -510,14 +679,18 @@ function setupTabListeners(): void {
         knownNonSyncTabIds.add(activeInfo.tabId);
         return;
       }
-      if (tab && !tab.pinned && tab.id !== undefined && !isApplyingRemoteDiff) {
+      if (tab && !tab.pinned && tab.id !== undefined && remoteDiffLockCount === 0) {
         const activeWs = await WorkspaceManager.getActiveWorkspaceId();
-        const wsId = await WorkspaceManager.getTabWorkspaceId(tab.id, activeWs);
-        const uuid = await WorkspaceManager.getOrAssignTabUuid(tab.id);
-        await WorkspaceManager.setLastActiveTab(wsId, uuid, tab.url, tab.id);
+        const [wsId, uuid] = await Promise.all([
+          WorkspaceManager.getTabWorkspaceId(tab.id, activeWs),
+          WorkspaceManager.getOrAssignTabUuid(tab.id),
+        ]);
+        const prev = await WorkspaceManager.getLastActiveTab(wsId);
+        if (!prev || prev.uuid !== uuid || prev.tabId !== tab.id || prev.url !== tab.url) {
+          await WorkspaceManager.setLastActiveTab(wsId, uuid, tab.url, tab.id);
+        }
       }
     } catch { }
-    onTabChange();
   });
 }
 
@@ -543,6 +716,7 @@ function setupLifecycleListeners(): void {
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
+      await init();
       await pushSync();
     }
   });
@@ -569,6 +743,7 @@ function setupNetworkListeners(): void {
     target.addEventListener('online', async () => {
       addDebugLog('info', 'network', 'Device connected to network (online event detected).');
       try {
+        await init();
         const versionState = await getLocalVersionState();
         if (versionState.hasLocalChanges) {
           addDebugLog('sync', 'network', `Network connection restored with pending local changes (v${versionState.version}). Pushing to server...`);
@@ -582,7 +757,7 @@ function setupNetworkListeners(): void {
           }
         }
       } catch (err: any) {
-        addDebugLog('warn', 'network', `Network reconnection sync attempt failed: ${err.message}`);
+        addDebugLog('warn', 'network', `Network reconnection sync attempt failed: ${err?.message || String(err)}`);
       }
     });
   }
@@ -596,10 +771,10 @@ async function checkLocalSessionMissingTabs(remoteState: SyncPayload | null): Pr
   if (!remoteState) return false;
 
   const allLocalTabs = await browser.tabs.query({});
-  const tabSummaries: LocalTabSummary[] = [];
+  const validTabs = allLocalTabs.filter((tab): tab is browser.tabs.Tab & { id: number } => tab.id !== undefined);
 
-  for (const tab of allLocalTabs) {
-    if (tab.id !== undefined) {
+  const tabSummaries: LocalTabSummary[] = await Promise.all(
+    validTabs.map(async (tab) => {
       let uuid: string | undefined;
       try {
         const storedUuid = await browser.sessions.getTabValue(tab.id, 'tab_uuid');
@@ -607,13 +782,13 @@ async function checkLocalSessionMissingTabs(remoteState: SyncPayload | null): Pr
           uuid = storedUuid;
         }
       } catch { }
-      tabSummaries.push({
+      return {
         id: tab.id,
         url: tab.url,
         uuid,
-      });
-    }
-  }
+      };
+    })
+  );
 
   const evaluation = evaluateSessionMissingTabs(remoteState, tabSummaries);
   if (evaluation.isMissing) {
@@ -643,11 +818,11 @@ async function handlePushNowButton(): Promise<SyncStatus> {
     hasCompletedInitialPull = true;
     return currentStatus;
   } catch (err: any) {
-    console.error('[SynapseTab Push Error]', err.message);
-    addDebugLog('error', 'manual', `Push failed: ${err.message}`, err.stack || err);
+    console.error('[SynapseTab Push Error]', err?.message || err);
+    addDebugLog('error', 'manual', `Push failed: ${err?.message || String(err)}`);
     await updateStatus({
       state: 'error',
-      errorMessage: err.message || 'Push failed',
+      errorMessage: err?.message || 'Push failed',
     });
     return currentStatus;
   }
@@ -721,15 +896,15 @@ async function handlePullNowButton(): Promise<{
       };
     }
   } catch (err: any) {
-    console.error('[SynapseTab Pull Error]', err.message);
-    addDebugLog('error', 'pull', `Manual pull failed: ${err.message}`, err.stack || err);
+    console.error('[SynapseTab Pull Error]', err?.message || err);
+    addDebugLog('error', 'pull', `Manual pull failed: ${err?.message || String(err)}`);
     await updateStatus({
       state: 'error',
-      errorMessage: err.message || 'Pull failed',
+      errorMessage: err?.message || 'Pull failed',
     });
     return {
       pulled: false,
-      message: `Pull failed: ${err.message}`,
+      message: `Pull failed: ${err?.message || String(err)}`,
     };
   }
 }
@@ -740,6 +915,12 @@ async function handlePullNowButton(): Promise<{
 function setupMessageListener(): void {
   browser.runtime.onMessage.addListener(async (message: any) => {
     try {
+      if (!message || typeof message.type !== 'string') {
+        return { error: 'Invalid message' };
+      }
+
+      await init();
+
       switch (message.type) {
         case 'GET_STATUS':
           return currentStatus;
@@ -752,15 +933,14 @@ function setupMessageListener(): void {
           return await handlePullNowButton();
 
         case 'SWITCH_WORKSPACE': {
-          isApplyingRemoteDiff = true;
+          acquireRemoteDiffLock();
           try {
             await WorkspaceManager.switchToWorkspace(message.workspaceId, message.windowId);
             await updateActionIcon();
           } finally {
-            setTimeout(() => {
-              isApplyingRemoteDiff = false;
+            releaseRemoteDiffLock(300, () => {
               triggerPushSync();
-            }, 300);
+            });
           }
           return { success: true };
         }
@@ -855,15 +1035,17 @@ function setupMessageListener(): void {
               }
             }
             const allTabs = await browser.tabs.query({ currentWindow: true });
-            const tabsToHide: number[] = [];
-            for (const t of allTabs) {
-              if (t.id !== undefined && !t.pinned) {
-                const ws = await WorkspaceManager.getTabWorkspaceId(t.id, '');
-                if (ws === message.workspaceId) {
-                  tabsToHide.push(t.id);
-                }
-              }
-            }
+            const candidateTabs = allTabs.filter((t): t is browser.tabs.Tab & { id: number } => t.id !== undefined && !t.pinned);
+            const tabWsResults = await Promise.all(
+              candidateTabs.map(async (t) => ({
+                id: t.id,
+                ws: await WorkspaceManager.getTabWorkspaceId(t.id, ''),
+              }))
+            );
+            const tabsToHide = tabWsResults
+              .filter((r) => r.ws === message.workspaceId)
+              .map((r) => r.id);
+
             if (tabsToHide.length > 0) {
               try {
                 await browser.tabs.hide(tabsToHide);
@@ -946,15 +1128,16 @@ function setupMessageListener(): void {
 
           // Close all tabs belonging to the deleted workspace
           const allTabs = await browser.tabs.query({ currentWindow: true });
-          const tabsToClose: number[] = [];
-          for (const t of allTabs) {
-            if (t.id !== undefined) {
-              const ws = await WorkspaceManager.getTabWorkspaceId(t.id, activeWs);
-              if (ws === message.workspaceId) {
-                tabsToClose.push(t.id);
-              }
-            }
-          }
+          const candidateTabs = allTabs.filter((t): t is browser.tabs.Tab & { id: number } => t.id !== undefined);
+          const tabWsResults = await Promise.all(
+            candidateTabs.map(async (t) => ({
+              id: t.id,
+              ws: await WorkspaceManager.getTabWorkspaceId(t.id, activeWs),
+            }))
+          );
+          const tabsToClose = tabWsResults
+            .filter((r) => r.ws === message.workspaceId)
+            .map((r) => r.id);
 
           // Zero-tab window prevention safeguard
           const remainingTabsCount = allTabs.length - tabsToClose.length;
@@ -962,19 +1145,30 @@ function setupMessageListener(): void {
             try {
               const fallbackTab = await browser.tabs.create({ active: true, url: 'about:blank' });
               if (fallbackTab.id !== undefined) {
-                await WorkspaceManager.getOrAssignTabUuid(fallbackTab.id);
-                await WorkspaceManager.setTabWorkspaceId(fallbackTab.id, fallbackWs);
+                await Promise.all([
+                  WorkspaceManager.getOrAssignTabUuid(fallbackTab.id),
+                  WorkspaceManager.setTabWorkspaceId(fallbackTab.id, fallbackWs),
+                ]);
               }
             } catch (err) {
               console.error('[WorkspaceManager] Failed to create fallback tab during workspace deletion:', err);
             }
           }
 
-          for (const tabId of tabsToClose) {
+          if (tabsToClose.length > 0) {
+            for (const tabId of tabsToClose) {
+              WorkspaceManager.clearTabCache(tabId);
+            }
             try {
-              await browser.tabs.remove(tabId);
-            } catch (err) {
-              console.warn(`[WorkspaceManager] Failed to close tab ${tabId} during workspace deletion:`, err);
+              await browser.tabs.remove(tabsToClose);
+            } catch {
+              for (const tabId of tabsToClose) {
+                try {
+                  await browser.tabs.remove(tabId);
+                } catch (err) {
+                  console.warn(`[WorkspaceManager] Failed to close tab ${tabId} during workspace deletion:`, err);
+                }
+              }
             }
           }
 
@@ -992,7 +1186,7 @@ function setupMessageListener(): void {
             clearTimeout(debounceTimer);
             debounceTimer = null;
           }
-          isApplyingRemoteDiff = true;
+          acquireRemoteDiffLock();
 
           let remoteDeleteSuccess = false;
           let remoteErrorMessage: string | null = null;
@@ -1003,7 +1197,7 @@ function setupMessageListener(): void {
               await SynapseApiClient.deleteRemoteWorkspaces(settings);
               remoteDeleteSuccess = true;
             } catch (apiErr: any) {
-              remoteErrorMessage = apiErr.message || String(apiErr);
+              remoteErrorMessage = apiErr?.message || String(apiErr);
               console.warn('[SynapseTab] Failed to delete remote workspaces:', remoteErrorMessage);
             }
 
@@ -1021,8 +1215,10 @@ function setupMessageListener(): void {
                   });
                   if (fallbackTab.id !== undefined) {
                     keptTabIds.add(fallbackTab.id);
-                    await WorkspaceManager.getOrAssignTabUuid(fallbackTab.id);
-                    await WorkspaceManager.setTabWorkspaceId(fallbackTab.id, DEFAULT_WORKSPACE_ID);
+                    await Promise.all([
+                      WorkspaceManager.getOrAssignTabUuid(fallbackTab.id),
+                      WorkspaceManager.setTabWorkspaceId(fallbackTab.id, DEFAULT_WORKSPACE_ID),
+                    ]);
                   }
                 }
               }
@@ -1033,18 +1229,28 @@ function setupMessageListener(): void {
               });
               if (fallbackTab.id !== undefined) {
                 keptTabIds.add(fallbackTab.id);
-                await WorkspaceManager.getOrAssignTabUuid(fallbackTab.id);
-                await WorkspaceManager.setTabWorkspaceId(fallbackTab.id, DEFAULT_WORKSPACE_ID);
+                await Promise.all([
+                  WorkspaceManager.getOrAssignTabUuid(fallbackTab.id),
+                  WorkspaceManager.setTabWorkspaceId(fallbackTab.id, DEFAULT_WORKSPACE_ID),
+                ]);
               }
             }
 
-            // Close all other tabs
-            for (const t of allTabs) {
-              if (t.id !== undefined && !keptTabIds.has(t.id)) {
-                try {
-                  await browser.tabs.remove(t.id);
-                } catch {
-                  // Tab may already have closed
+            // Close all other tabs in batch (with per-tab fallback)
+            const tabsToRemove = allTabs
+              .map((t) => t.id)
+              .filter((id): id is number => id !== undefined && !keptTabIds.has(id));
+            WorkspaceManager.clearTabCache();
+            if (tabsToRemove.length > 0) {
+              try {
+                await browser.tabs.remove(tabsToRemove);
+              } catch {
+                for (const id of tabsToRemove) {
+                  try {
+                    await browser.tabs.remove(id);
+                  } catch {
+                    // Tab may already have closed
+                  }
                 }
               }
             }
@@ -1086,7 +1292,7 @@ function setupMessageListener(): void {
                 : `Workspaces deleted locally. Remote server error: ${remoteErrorMessage}`,
             };
           } finally {
-            isApplyingRemoteDiff = false;
+            await releaseRemoteDiffLock(0);
           }
         }
 
@@ -1130,12 +1336,15 @@ function setupMessageListener(): void {
             for (const ws of (restoredSnapshot.workspaces || [])) {
               const wsRegularTabs: TabItem[] = [];
               for (const tab of (ws.tabs || [])) {
-                if (tab.pinned) {
-                  if (!pinnedTabs.some((p) => p.url === tab.url || (p.uuid && p.uuid === tab.uuid))) {
-                    pinnedTabs.push(tab);
+                const candidateUrl = sanitizeTabUrl(tab.url);
+                const safeUrl = isSafeWebUrl(candidateUrl) ? candidateUrl : 'about:blank';
+                const sanitizedTab: TabItem = { ...tab, url: safeUrl };
+                if (sanitizedTab.pinned) {
+                  if (!pinnedTabs.some((p) => p.url === safeUrl || (p.uuid && p.uuid === sanitizedTab.uuid))) {
+                    pinnedTabs.push(sanitizedTab);
                   }
                 } else {
-                  wsRegularTabs.push(tab);
+                  wsRegularTabs.push(sanitizedTab);
                 }
               }
               workspaces.push({
@@ -1158,7 +1367,7 @@ function setupMessageListener(): void {
             debounceTimer = null;
           }
 
-          isApplyingRemoteDiff = true;
+          acquireRemoteDiffLock();
           try {
             await WorkspaceManager.importWorkspacesAndTabs(
               workspaces.length > 0 ? workspaces : [{ id: DEFAULT_WORKSPACE_ID, name: DEFAULT_WORKSPACE_NAME, tabs: [] }],
@@ -1167,8 +1376,7 @@ function setupMessageListener(): void {
               restoredSnapshot.active_workspace_id
             );
           } finally {
-            setTimeout(async () => {
-              isApplyingRemoteDiff = false;
+            await releaseRemoteDiffLock(600, async () => {
               await refreshTabCount();
               // Update local version tracking to match the restored snapshot directly
               await setLocalVersionState({
@@ -1187,7 +1395,7 @@ function setupMessageListener(): void {
                 'restore',
                 `Restored backup (${message.backupId}) with ${workspaces.length} workspaces and ${pinnedTabs.length} pinned tabs.`
               );
-            }, 600);
+            });
           }
 
           return res;
@@ -1214,15 +1422,17 @@ function setupMessageListener(): void {
 
         case 'EXPORT_SYNAPSE_BACKUP': {
           const settings = await loadSettings();
-          const localState = await WorkspaceManager.captureLocalState(settings.clientId);
-          const pinnedTabs = await WorkspaceManager.getPinnedTabs();
+          const [localState, pinnedTabs] = await Promise.all([
+            WorkspaceManager.captureLocalState(settings.clientId),
+            WorkspaceManager.getPinnedTabs(),
+          ]);
           return exportToSynapseFormat(localState.workspaces, pinnedTabs);
         }
 
         case 'IMPORT_SYNAPSE_BACKUP': {
           const { backupData, mode } = message;
           const parsedResult = importFromSynapseFormat(backupData);
-          isApplyingRemoteDiff = true;
+          acquireRemoteDiffLock();
           try {
             await WorkspaceManager.importWorkspacesAndTabs(
               parsedResult.workspaces,
@@ -1230,10 +1440,10 @@ function setupMessageListener(): void {
               mode || 'replace'
             );
           } finally {
-            setTimeout(() => {
-              isApplyingRemoteDiff = false;
-              refreshTabCount().then(() => triggerPushSync());
-            }, 500);
+            await releaseRemoteDiffLock(500, async () => {
+              await refreshTabCount();
+              triggerPushSync();
+            });
           }
           return {
             success: true,
@@ -1247,15 +1457,17 @@ function setupMessageListener(): void {
 
         case 'EXPORT_STG': {
           const settings = await loadSettings();
-          const localState = await WorkspaceManager.captureLocalState(settings.clientId);
-          const pinnedTabs = await WorkspaceManager.getPinnedTabs();
+          const [localState, pinnedTabs] = await Promise.all([
+            WorkspaceManager.captureLocalState(settings.clientId),
+            WorkspaceManager.getPinnedTabs(),
+          ]);
           return exportToStgFormat(localState.workspaces, pinnedTabs);
         }
 
         case 'IMPORT_STG': {
           const { stgData, mode } = message;
           const parsedResult = importFromStgFormat(stgData);
-          isApplyingRemoteDiff = true;
+          acquireRemoteDiffLock();
           try {
             await WorkspaceManager.importWorkspacesAndTabs(
               parsedResult.workspaces,
@@ -1263,10 +1475,10 @@ function setupMessageListener(): void {
               mode || 'replace'
             );
           } finally {
-            setTimeout(() => {
-              isApplyingRemoteDiff = false;
-              refreshTabCount().then(() => triggerPushSync());
-            }, 500);
+            await releaseRemoteDiffLock(500, async () => {
+              await refreshTabCount();
+              triggerPushSync();
+            });
           }
           return {
             success: true,
@@ -1283,14 +1495,20 @@ function setupMessageListener(): void {
         }
 
         case 'GET_DEBUG_DATA': {
+          await flushDebugLogs();
           const diagnostics = await getDebugDiagnostics();
           return { logs: debugLogs, diagnostics };
         }
 
         case 'CLEAR_DEBUG_LOGS': {
+          if (debugLogFlushTimer) {
+            clearTimeout(debugLogFlushTimer);
+            debugLogFlushTimer = null;
+          }
           debugLogs = [];
           await browser.storage.local.remove(['debug_logs']);
           addDebugLog('info', 'lifecycle', 'Debug logs cleared by user.');
+          await flushDebugLogs();
           return { success: true };
         }
 
@@ -1303,10 +1521,63 @@ function setupMessageListener(): void {
           return { error: 'Unknown action' };
       }
     } catch (err: any) {
-      console.error('[SynapseTab background] Error handling message:', message.type, err);
-      return { error: err.message || String(err) };
+      console.error('[SynapseTab background] Error handling message:', message?.type, err);
+      return { error: err?.message || String(err) };
     }
   });
+}
+
+/**
+ * Registers storage change listeners to invalidate caches and keep the toolbar icon updated.
+ */
+function setupStorageListeners(): void {
+  browser.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes.settings) {
+      cachedSettings = null;
+    }
+    if (changes.local_version_state) {
+      cachedLocalVersionState = null;
+    }
+    if (changes.active_workspace_id || changes.workspaces) {
+      updateActionIcon();
+    }
+  });
+}
+
+/**
+ * Registers all MV3 background listeners synchronously once at top-level.
+ */
+function registerAllListeners(): void {
+  if (listenersRegistered) return;
+  listenersRegistered = true;
+
+  setupLifecycleListeners();
+  setupNetworkListeners();
+  setupMessageListener();
+  setupTabListeners();
+  setupStorageListeners();
+
+  // Initialize Firefox tab context menus immediately at top-level on background load
+  initContextMenus(() => triggerPushSync());
+
+  // Listen for runtime install/update and browser startup to ensure context menus are freshly created
+  if (typeof browser.runtime.onInstalled !== 'undefined' && browser.runtime.onInstalled.addListener) {
+    browser.runtime.onInstalled.addListener(() => {
+      setupContextMenus();
+    });
+  }
+  if (typeof browser.runtime.onStartup !== 'undefined' && browser.runtime.onStartup.addListener) {
+    browser.runtime.onStartup.addListener(() => {
+      setupContextMenus();
+      memorySessionActive = false;
+      try {
+        if (typeof browser !== 'undefined' && browser.storage?.session) {
+          browser.storage.session.remove('synapse_session_active').catch(() => { });
+        }
+      } catch { }
+    });
+  }
 }
 
 /**
@@ -1353,30 +1624,30 @@ async function dismissStartupLoadingTab(
     }).catch(() => { });
 
     if (success) {
-      const activeWsId = await WorkspaceManager.getActiveWorkspaceId();
-      const currentTabs = await browser.tabs.query({ currentWindow: true });
+      const [activeWsId, currentTabs] = await Promise.all([
+        WorkspaceManager.getActiveWorkspaceId(),
+        browser.tabs.query({ currentWindow: true }),
+      ]);
+
+      const candidateTabs = currentTabs.filter(
+        (t): t is browser.tabs.Tab & { id: number } => t.id !== undefined && t.id !== loadingTabId
+      );
+      const tabWsList = await Promise.all(
+        candidateTabs.map(async (t) => ({
+          tab: t,
+          wsId: await WorkspaceManager.getTabWorkspaceId(t.id, activeWsId),
+        }))
+      );
 
       // Find tabs belonging to the active workspace that are not hidden
-      let tabToActivate: number | null = null;
-      for (const t of currentTabs) {
-        if (t.id === undefined || t.id === loadingTabId) continue;
-        const wsId = await WorkspaceManager.getTabWorkspaceId(t.id, activeWsId);
-        if (wsId === activeWsId && !t.hidden) {
-          tabToActivate = t.id;
-          break;
-        }
-      }
+      let tabToActivate: number | null =
+        tabWsList.find((item) => item.wsId === activeWsId && !item.tab.hidden)?.tab.id ?? null;
 
       // If no visible tab found, show all active workspace tabs and pick the first
       if (!tabToActivate) {
-        const activeWsTabIds: number[] = [];
-        for (const t of currentTabs) {
-          if (t.id === undefined || t.id === loadingTabId) continue;
-          const wsId = await WorkspaceManager.getTabWorkspaceId(t.id, activeWsId);
-          if (wsId === activeWsId) {
-            activeWsTabIds.push(t.id);
-          }
-        }
+        const activeWsTabIds = tabWsList
+          .filter((item) => item.wsId === activeWsId)
+          .map((item) => item.tab.id);
         if (activeWsTabIds.length > 0) {
           try {
             await browser.tabs.show(activeWsTabIds);
@@ -1387,10 +1658,8 @@ async function dismissStartupLoadingTab(
 
       // Fallback: any other tab in the window
       if (!tabToActivate) {
-        const otherTab = currentTabs.find(
-          (t) => t.id !== undefined && t.id !== loadingTabId && !t.hidden
-        );
-        if (otherTab && otherTab.id !== undefined) {
+        const otherTab = candidateTabs.find((t) => !t.hidden);
+        if (otherTab) {
           tabToActivate = otherTab.id;
         }
       }
@@ -1418,17 +1687,25 @@ async function dismissStartupLoadingTab(
 }
 
 let initPromise: Promise<void> | null = null;
+let isInitialized = false;
 
 /**
  * Initialize extension background process.
  */
 async function init(): Promise<void> {
+  if (isInitialized) {
+    return;
+  }
   if (initPromise) {
     return initPromise;
   }
-  initPromise = doInit().finally(() => {
-    initPromise = null;
-  });
+  initPromise = doInit()
+    .then(() => {
+      isInitialized = true;
+    })
+    .finally(() => {
+      initPromise = null;
+    });
   return initPromise;
 }
 
@@ -1458,10 +1735,6 @@ async function doInit(): Promise<void> {
       await browser.alarms.clearAll().catch(() => { });
     }
 
-    setupLifecycleListeners();
-    setupNetworkListeners();
-    setupMessageListener();
-    setupTabListeners();
     await updateActionIcon();
 
     // Evaluate sync state silently in background: only pull if remote version is strictly newer
@@ -1522,20 +1795,18 @@ async function doInit(): Promise<void> {
     await browser.alarms.clearAll().catch(() => { });
   }
 
-  setupLifecycleListeners();
-  setupNetworkListeners();
-  setupMessageListener();
-
   // Startup sync decision: check if local instance is older, newer, or same
   try {
-    const settings = await loadSettings();
-    const versionState = await getLocalVersionState();
+    const [settings, versionState] = await Promise.all([
+      loadSettings(),
+      getLocalVersionState(),
+    ]);
     let remoteState: SyncPayload | null = null;
 
     try {
       remoteState = await SynapseApiClient.fetchRemoteState(settings);
     } catch (fetchErr: any) {
-      console.warn('[SynapseTab] Could not reach sync server on startup:', fetchErr.message);
+      console.warn('[SynapseTab] Could not reach sync server on startup:', fetchErr?.message || fetchErr);
       // If client has already completed initial sync in the past, allow working offline
       if (versionState.initialSyncCompleted) {
         hasCompletedInitialPull = true;
@@ -1570,7 +1841,7 @@ async function doInit(): Promise<void> {
         await pullSync(true, remoteState);
         await dismissStartupLoadingTab(loadingTabId, true);
       } catch (pullErr: any) {
-        await dismissStartupLoadingTab(loadingTabId, false, pullErr.message);
+        await dismissStartupLoadingTab(loadingTabId, false, pullErr?.message);
         throw pullErr;
       }
     } else if (action === 'push') {
@@ -1596,46 +1867,16 @@ async function doInit(): Promise<void> {
 
     hasCompletedInitialPull = true;
   } catch (err: any) {
-    addDebugLog('error', 'startup', `Startup sync error: ${err.message}`, err.stack || err);
+    addDebugLog('error', 'startup', `Startup sync error: ${err?.message || String(err)}`);
     await updateStatus({
       state: 'error',
-      errorMessage: err.message || 'Startup sync check failed',
+      errorMessage: err?.message || 'Startup sync check failed',
     });
   }
-
-  // Register tab listeners ONLY after initial pull has completed and settled
-  setupTabListeners();
-
-  // Listen for storage changes to active workspace or workspaces to update action icon
-  browser.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === 'local' && (changes.active_workspace_id || changes.workspaces)) {
-      updateActionIcon();
-    }
-  });
 
   // Update browser toolbar icon for active workspace
   await updateActionIcon();
 }
 
-// Initialize Firefox tab context menus immediately at top-level on background load
-initContextMenus(() => triggerPushSync());
-
-// Listen for runtime install/update and browser startup to ensure context menus are freshly created
-if (typeof browser.runtime.onInstalled !== 'undefined' && browser.runtime.onInstalled.addListener) {
-  browser.runtime.onInstalled.addListener(() => {
-    setupContextMenus();
-  });
-}
-if (typeof browser.runtime.onStartup !== 'undefined' && browser.runtime.onStartup.addListener) {
-  browser.runtime.onStartup.addListener(() => {
-    setupContextMenus();
-    memorySessionActive = false;
-    try {
-      if (typeof browser !== 'undefined' && browser.storage?.session) {
-        browser.storage.session.remove('synapse_session_active').catch(() => { });
-      }
-    } catch { }
-  });
-}
-
+registerAllListeners();
 init();

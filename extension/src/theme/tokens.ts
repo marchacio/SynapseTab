@@ -1,5 +1,5 @@
 /**
- * Android Material 3 (Material You) Design Tokens & Constants
+ * Graphite Dark Design Tokens & Constants
  * SynapseTab
  */
 
@@ -43,61 +43,61 @@ export interface M3ColorScheme {
 }
 
 export const M3DarkScheme: M3ColorScheme = {
-  surface: '#131318',
-  surfaceDim: '#131318',
-  surfaceBright: '#39383f',
-  surfaceContainerLowest: '#0e0e13',
-  surfaceContainerLow: '#1b1b20',
-  surfaceContainer: '#1f1f25',
-  surfaceContainerHigh: '#2a292f',
-  surfaceContainerHighest: '#35343a',
-  onSurface: '#e4e1e9',
-  onSurfaceVariant: '#c8c5d0',
-  outline: '#918f9a',
-  outlineVariant: '#47464f',
-  primary: '#d0bcff',
-  onPrimary: '#381e72',
-  primaryContainer: '#4f378b',
-  onPrimaryContainer: '#eaddff',
-  secondary: '#cbc2db',
-  onSecondary: '#332d41',
-  secondaryContainer: '#4a4458',
-  onSecondaryContainer: '#e8def8',
-  tertiary: '#7cd1ff',
-  onTertiary: '#003548',
-  tertiaryContainer: '#004d67',
-  onTertiaryContainer: '#c4e8ff',
-  error: '#ffb4ab',
-  onError: '#690005',
-  errorContainer: '#93000a',
-  onErrorContainer: '#ffdad6',
-  success: '#7bd88f',
-  onSuccess: '#003914',
-  successContainer: '#005322',
-  onSuccessContainer: '#97f5a9',
-  warning: '#ffba28',
-  onWarning: '#422c00',
-  warningContainer: '#5f4100',
-  onWarningContainer: '#ffdf9e',
+  surface: '#141415',
+  surfaceDim: '#0f0f10',
+  surfaceBright: '#2a2a2d',
+  surfaceContainerLowest: '#0f0f10',
+  surfaceContainerLow: '#19191b',
+  surfaceContainer: '#19191b',
+  surfaceContainerHigh: '#232325',
+  surfaceContainerHighest: '#2a2a2d',
+  onSurface: '#ededed',
+  onSurfaceVariant: '#a1a1a6',
+  outline: '#85858b',
+  outlineVariant: 'rgba(237, 237, 237, 0.08)',
+  primary: '#38bdf8',
+  onPrimary: '#0f0f10',
+  primaryContainer: 'rgba(56, 189, 248, 0.14)',
+  onPrimaryContainer: '#ededed',
+  secondary: '#a1a1a6',
+  onSecondary: '#141415',
+  secondaryContainer: '#232325',
+  onSecondaryContainer: '#ededed',
+  tertiary: '#38bdf8',
+  onTertiary: '#0f0f10',
+  tertiaryContainer: 'rgba(56, 189, 248, 0.12)',
+  onTertiaryContainer: '#ededed',
+  error: '#e5484d',
+  onError: '#ffffff',
+  errorContainer: 'rgba(229, 72, 77, 0.14)',
+  onErrorContainer: '#ededed',
+  success: '#4cc38a',
+  onSuccess: '#0f0f10',
+  successContainer: 'rgba(76, 195, 138, 0.14)',
+  onSuccessContainer: '#ededed',
+  warning: '#e5a93c',
+  onWarning: '#0f0f10',
+  warningContainer: 'rgba(229, 169, 60, 0.14)',
+  onWarningContainer: '#ededed',
 };
 
 export const M3ShapeTokens = {
   none: '0px',
-  xs: '4px',
+  xs: '6px',
   sm: '8px',
   md: '12px',
   lg: '16px',
-  xl: '28px',
+  xl: '16px',
   full: '9999px',
 } as const;
 
 export const M3ElevationTokens = {
   level0: 'none',
-  level1: '0px 1px 3px 1px rgba(0, 0, 0, 0.25), 0px 1px 2px 0px rgba(0, 0, 0, 0.40)',
-  level2: '0px 2px 6px 2px rgba(0, 0, 0, 0.25), 0px 1px 2px 0px rgba(0, 0, 0, 0.40)',
-  level3: '0px 4px 8px 3px rgba(0, 0, 0, 0.25), 0px 1px 3px 0px rgba(0, 0, 0, 0.40)',
-  level4: '0px 6px 10px 4px rgba(0, 0, 0, 0.25), 0px 2px 3px 0px rgba(0, 0, 0, 0.40)',
-  level5: '0px 8px 12px 6px rgba(0, 0, 0, 0.25), 0px 4px 4px 0px rgba(0, 0, 0, 0.40)',
+  level1: '0 1px 2px rgba(0, 0, 0, 0.35)',
+  level2: '0 4px 12px rgba(0, 0, 0, 0.40)',
+  level3: '0 8px 24px rgba(0, 0, 0, 0.45)',
+  level4: '0 12px 32px rgba(0, 0, 0, 0.55)',
+  level5: '0 20px 48px rgba(0, 0, 0, 0.65)',
 } as const;
 
 const NAMED_COLORS: Record<string, [number, number, number]> = {
@@ -199,7 +199,5 @@ export function getPerceivedBrightness(colorStr?: string): number {
  * Determines whether text on a background color should be dark or white for optimal contrast.
  */
 export function getContrastingTextColor(bgColor?: string): string {
-  return getPerceivedBrightness(bgColor) > 140 ? '#131318' : '#ffffff';
+  return getPerceivedBrightness(bgColor) > 140 ? '#141415' : '#ffffff';
 }
-
-

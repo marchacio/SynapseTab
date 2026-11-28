@@ -17,7 +17,7 @@
           <img src="../icons/icon.svg" alt="SynapseTab" width="32" height="32">
         </div>
         <div class="brand-text">
-          <h1>Synapse<span>Tab</span></h1>
+          <h1>SynapseTab</h1>
           <div class="status-badge" id="statusBadge">
             <span class="status-indicator"></span>
             <span class="status-label" id="statusLabel">Idle</span>
@@ -26,8 +26,8 @@
       </div>
 
       <div class="header-actions">
-        <button id="pullNowBtn" class="icon-button" title="Pull remote changes (if newer version available)">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        <button id="pullNowBtn" class="icon-button" title="Pull remote changes">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="7 10 12 15 17 10"></polyline>
@@ -35,15 +35,15 @@
           </svg>
         </button>
         <button id="pushNowBtn" class="icon-button" title="Push changes now">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="17 8 12 3 7 8"></polyline>
             <line x1="12" y1="3" x2="12" y2="15"></line>
           </svg>
         </button>
-        <button id="settingsBtn" class="icon-button" title="Open Settings & Manager">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        <button id="settingsBtn" class="icon-button" title="Open workspace manager">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
             <path
@@ -54,19 +54,18 @@
       </div>
     </header>
 
-    <!-- Main Layout: Sidebar Navigation (in Full Page Mode) + Content -->
+    <!-- Main Layout: Sidebar Navigation (in Tab Mode) + Content -->
     <div class="layout-body">
-      <!-- Sidebar Navigation (Active in Full Page / Tab View) -->
       <nav id="fullPageNav" class="sidebar-nav">
         <button id="navWorkspaces" class="nav-item active" data-section="workspaces">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"></path>
           </svg>
           <span>Workspaces</span>
         </button>
         <button id="navBackups" class="nav-item" data-section="backups">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
             <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
@@ -75,7 +74,7 @@
           <span>Server Backups</span>
         </button>
         <button id="navImportExport" class="nav-item" data-section="importExport">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="7 10 12 15 17 10"></polyline>
@@ -84,7 +83,7 @@
           <span>Import & Export</span>
         </button>
         <button id="navSettings" class="nav-item" data-section="settings">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
             <path
@@ -94,7 +93,7 @@
           <span>Sync Settings</span>
         </button>
         <button id="navCustomization" class="nav-item" data-section="customization">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <line x1="4" y1="21" x2="4" y2="14"></line>
             <line x1="4" y1="10" x2="4" y2="3"></line>
@@ -109,7 +108,7 @@
           <span>Customization</span>
         </button>
         <button id="navDebug" class="nav-item" data-section="debug">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <polyline points="4 17 10 11 4 5"></polyline>
             <line x1="12" y1="19" x2="20" y2="19"></line>
@@ -117,7 +116,7 @@
           <span>Debug & Logs</span>
         </button>
         <button id="navInformation" class="nav-item" data-section="information">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"></circle>
             <line x1="12" y1="16" x2="12" y2="12"></line>
@@ -127,7 +126,7 @@
         </button>
         <div class="nav-spacer"></div>
         <button id="navDestroy" class="nav-item nav-item-danger" data-section="destroy">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
             <polyline points="3 6 5 6 21 6"></polyline>
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -150,7 +149,7 @@
             </div>
             <div class="section-title-actions">
               <button id="addDividerBtn" class="btn btn-sm btn-secondary tab-mode-only" title="Insert a visual divider">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                   stroke-linecap="round" stroke-linejoin="round">
                   <line x1="4" y1="12" x2="20" y2="12"></line>
                   <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
@@ -166,23 +165,30 @@
           </div>
 
           <div class="new-workspace-row hidden" id="newWorkspaceRow">
-            <input type="text" id="newWorkspaceInput" placeholder="Workspace name..." maxlength="32">
+            <input type="text" id="newWorkspaceInput" placeholder="Workspace name" maxlength="32">
             <button id="confirmAddWsBtn" class="btn btn-sm btn-primary">Add</button>
-            <button id="cancelAddWsBtn" class="btn btn-sm btn-ghost">&times;</button>
+            <button id="cancelAddWsBtn" class="btn btn-sm btn-ghost" title="Cancel">&times;</button>
           </div>
 
           <!-- Archived Workspaces Section -->
           <div class="archived-section-wrapper tab-mode-only" id="archivedSectionWrapper">
             <div class="archived-section-header" id="archivedHeaderBtn">
               <div class="archived-header-title">
-                <span class="archived-icon">📦</span>
+                <span class="archived-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="21 8 21 21 3 21 3 8"></polyline>
+                    <rect x="1" y="3" width="22" height="5"></rect>
+                    <line x1="10" y1="12" x2="14" y2="12"></line>
+                  </svg>
+                </span>
                 <span>Archived Workspaces</span>
                 <span class="badge badge-archive" id="archivedCountBadge">0</span>
               </div>
               <button type="button" class="btn btn-ghost btn-sm" id="toggleArchivedBtn"
                 title="Toggle archived workspaces">
                 <svg class="chevron-icon" id="archivedChevronIcon" width="16" height="16" viewBox="0 0 24 24"
-                  fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="6 9 12 15 18 9"></polyline>
                 </svg>
               </button>
@@ -206,7 +212,13 @@
           <div class="feature-card">
             <div class="card-header">
               <div class="card-header-title">
-                <span class="card-icon">⏱️</span>
+                <span class="card-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <polyline points="12 6 12 12 16 14"></polyline>
+                  </svg>
+                </span>
                 <span class="card-title">Auto-Backup Policy</span>
               </div>
             </div>
@@ -230,7 +242,7 @@
           </div>
 
           <!-- Stored Backups List -->
-          <div class="section-subtitle" style="margin-top: 14px;">
+          <div class="section-subtitle">
             <span>Stored Snapshots</span>
             <span class="badge" id="backupsCountBadge">0 copies</span>
           </div>
@@ -239,7 +251,7 @@
             <!-- Rendered dynamically -->
           </div>
 
-          <!-- Backup Exploration Modal / Drawer -->
+          <!-- Backup Exploration Drawer -->
           <div id="backupExplorer" class="backup-explorer hidden">
             <div class="explorer-header">
               <div class="explorer-title">
@@ -259,28 +271,32 @@
           <div class="section-title">
             <div class="title-with-desc">
               <h2>Import & Export</h2>
-              <span class="text-muted-xs">Export backups to JSON files or import existing workspaces into
-                SynapseTab</span>
+              <span class="text-muted-xs">Export backups to JSON files or import existing workspaces</span>
             </div>
           </div>
 
-          <!-- Two Rows of Big Action Buttons -->
           <div class="backup-actions-section">
-            <!-- Row 1: SynapseTab Format (Full Fidelity) -->
+            <!-- SynapseTab Native Format -->
             <div class="backup-format-card primary-format">
               <div class="backup-format-header">
                 <div class="format-badge-title">
-                  <span class="format-icon">⚡</span>
+                  <span class="format-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                      stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                      <polyline points="2 17 12 22 22 17"></polyline>
+                      <polyline points="2 12 12 17 22 12"></polyline>
+                    </svg>
+                  </span>
                   <span class="format-title">SynapseTab Backup</span>
                   <span class="badge badge-accent">Full Fidelity</span>
                 </div>
-                <span class="text-muted-xs">Preserves all workspaces, dividers, archived state, custom badges, and
-                  tabs</span>
+                <span class="text-muted-xs">Preserves workspaces, dividers, archived state, custom badges, and tabs</span>
               </div>
               <div class="backup-btn-row">
                 <button id="exportSynapseBtn" class="btn-backup-action btn-backup-primary" type="button">
                   <div class="btn-backup-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                       stroke-linecap="round" stroke-linejoin="round">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                       <polyline points="7 10 12 15 17 10"></polyline>
@@ -294,7 +310,7 @@
 
                 <button id="importSynapseBtn" class="btn-backup-action btn-backup-primary" type="button">
                   <div class="btn-backup-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                       stroke-linecap="round" stroke-linejoin="round">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                       <polyline points="17 8 12 3 7 8"></polyline>
@@ -308,21 +324,26 @@
               </div>
             </div>
 
-            <!-- Row 2: Simple Tab Groups (STG) Format (Compatibility) -->
+            <!-- Simple Tab Groups (STG) Format -->
             <div class="backup-format-card compatibility-format">
               <div class="backup-format-header">
                 <div class="format-badge-title">
-                  <span class="format-icon">📁</span>
+                  <span class="format-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                      stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"></path>
+                    </svg>
+                  </span>
                   <span class="format-title">Simple Tab Groups (STG)</span>
                   <span class="badge badge-warning">Compatibility Mode</span>
                 </div>
-                <span class="text-muted-xs">Compatible with Drive4ik STG v5.3.2 (loses dividers, archived state & custom
-                  badges)</span>
+                <span class="text-muted-xs">Compatible with Drive4ik STG v5.3.2 (omits dividers, archived state, and
+                  custom badges)</span>
               </div>
               <div class="backup-btn-row">
                 <button id="exportStgBtn" class="btn-backup-action btn-backup-secondary" type="button">
                   <div class="btn-backup-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                       stroke-linecap="round" stroke-linejoin="round">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                       <polyline points="7 10 12 15 17 10"></polyline>
@@ -336,7 +357,7 @@
 
                 <button id="importStgBtn" class="btn-backup-action btn-backup-secondary" type="button">
                   <div class="btn-backup-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                       stroke-linecap="round" stroke-linejoin="round">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                       <polyline points="17 8 12 3 7 8"></polyline>
@@ -354,25 +375,24 @@
           <!-- Unified Drop Zone / File Picker -->
           <label for="stgFileInput" id="stgDropZone" class="file-drop-zone">
             <input type="file" id="stgFileInput" accept=".json,application/json" class="file-input-hidden">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
               stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
               <polyline points="14 2 14 8 20 8"></polyline>
               <line x1="12" y1="18" x2="12" y2="12"></line>
               <line x1="9" y1="15" x2="15" y2="15"></line>
             </svg>
-            <span class="drop-text" id="dropZoneText">Click an Import button above or drop any .json backup file
-              here</span>
+            <span class="drop-text" id="dropZoneText">Select an Import button above or drop a .json backup file</span>
           </label>
 
-          <!-- Import Preview Box (shown after valid file parsed) -->
+          <!-- Import Preview Box -->
           <div id="importPreviewCard" class="import-preview-box hidden">
             <div class="preview-header">
               <span class="preview-filename" id="previewFileName">backup.json</span>
-              <span class="badge" id="previewVersionBadge">SynapseTab 1.5.0</span>
+              <span class="badge" id="previewVersionBadge">SynapseTab 1.6.0</span>
             </div>
             <div id="previewWarningNotice" class="preview-notice-warning hidden">
-              ⚠️ STG format does not store dividers, archived status, or custom badges. Default values will be applied.
+              STG format does not store dividers, archived status, or custom badges. Default values will be applied.
             </div>
             <div class="preview-stats">
               <span id="previewWsCount">0 workspaces</span> •
@@ -385,11 +405,11 @@
 
             <!-- Import Mode Selector -->
             <div class="import-mode-select">
-              <span class="mode-label">Import Strategy:</span>
+              <span class="mode-label">Import Strategy</span>
               <div class="mode-options">
                 <label class="radio-label">
                   <input type="radio" name="importMode" value="replace" checked>
-                  <span><strong>Replace</strong> (Clear current & load file)</span>
+                  <span><strong>Replace</strong> (Clear current and load file)</span>
                 </label>
                 <label class="radio-label">
                   <input type="radio" name="importMode" value="merge">
@@ -398,9 +418,7 @@
               </div>
             </div>
 
-            <button id="executeImportBtn" class="btn btn-primary btn-block">
-              🚀 Import into SynapseTab
-            </button>
+            <button id="executeImportBtn" class="btn btn-primary btn-block">Import into SynapseTab</button>
           </div>
 
           <!-- Status / Result Message -->
@@ -416,7 +434,15 @@
           <div class="feature-card">
             <div class="card-header">
               <div class="card-header-title">
-                <span class="card-icon">⚡</span>
+                <span class="card-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                    <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                    <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                    <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                  </svg>
+                </span>
                 <span class="card-title">Server Connection</span>
               </div>
             </div>
@@ -438,15 +464,15 @@
 
             <div class="form-group">
               <label for="settingClientId">Client Identifier</label>
-              <input type="text" id="settingClientId" placeholder="e.g. laptop-firefox-01" class="styled-input">
+              <input type="text" id="settingClientId" placeholder="laptop-firefox-01" class="styled-input">
             </div>
 
-            <div class="card-actions" style="margin-top: 10px; display: flex; gap: 8px;">
-              <button id="saveSettingsBtn" class="btn btn-primary" style="flex: 1;">Save Configuration</button>
+            <div class="card-actions">
+              <button id="saveSettingsBtn" class="btn btn-primary btn-flex">Save Configuration</button>
               <button id="testConnectionBtn" class="btn btn-secondary" type="button">Test Connection</button>
             </div>
 
-            <div id="settingsFeedbackMsg" class="import-feedback hidden" style="margin-top: 8px;"></div>
+            <div id="settingsFeedbackMsg" class="import-feedback feedback-mt hidden"></div>
           </div>
         </main>
 
@@ -459,7 +485,13 @@
           <div class="feature-card">
             <div class="card-header">
               <div class="card-header-title">
-                <span class="card-icon">⏱️</span>
+                <span class="card-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <polyline points="12 6 12 12 16 14"></polyline>
+                  </svg>
+                </span>
                 <span class="card-title">Sync Timing & Event Aggregation</span>
               </div>
             </div>
@@ -474,9 +506,8 @@
                 class="styled-input-num">
             </div>
 
-            <div>
-              <span
-                style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--md-sys-color-outline);">Presets:</span>
+            <div class="presets-group">
+              <span class="presets-label">Presets</span>
               <div class="preset-chips">
                 <button type="button" class="preset-chip" data-delay="1000">1000ms (Fast)</button>
                 <button type="button" class="preset-chip active" data-delay="3000">3000ms (Recommended)</button>
@@ -485,12 +516,12 @@
               </div>
             </div>
 
-            <div class="card-actions" style="margin-top: 10px; display: flex; gap: 8px;">
-              <button id="saveCustomizationBtn" class="btn btn-primary" style="flex: 1;">Save Customization</button>
+            <div class="card-actions">
+              <button id="saveCustomizationBtn" class="btn btn-primary btn-flex">Save Customization</button>
               <button id="resetCustomizationBtn" class="btn btn-secondary" type="button">Reset Default</button>
             </div>
 
-            <div id="customizationFeedbackMsg" class="import-feedback hidden" style="margin-top: 8px;"></div>
+            <div id="customizationFeedbackMsg" class="import-feedback feedback-mt hidden"></div>
           </div>
         </main>
 
@@ -500,7 +531,7 @@
             <h2>Debug & System Logs</h2>
             <div class="debug-actions-header">
               <button id="refreshDebugBtn" class="btn btn-sm btn-secondary"
-                title="Refresh Diagnostics & Logs">Refresh</button>
+                title="Refresh diagnostics and logs">Refresh</button>
               <button id="copyDebugLogsBtn" class="btn btn-sm btn-secondary" title="Copy raw logs to clipboard">Copy
                 Logs</button>
               <button id="clearDebugLogsBtn" class="btn btn-sm btn-danger" title="Clear all stored logs">Clear</button>
@@ -545,7 +576,7 @@
             </div>
 
             <div class="debug-controls-right">
-              <input type="text" id="debugSearchInput" class="styled-input-sm" placeholder="Filter logs...">
+              <input type="text" id="debugSearchInput" class="styled-input-sm" placeholder="Filter logs">
               <label class="debug-live-toggle">
                 <input type="checkbox" id="debugLiveAutoRefresh" checked>
                 <span>Live (3s)</span>
@@ -557,7 +588,7 @@
           <div class="debug-console-wrapper">
             <div class="debug-console-header">
               <span class="debug-console-title">Console Stream (<span id="debugShowingCount">0</span> entries)</span>
-              <span id="debugCopyFeedback" class="debug-copy-feedback hidden">✓ Copied to clipboard!</span>
+              <span id="debugCopyFeedback" class="debug-copy-feedback hidden">Copied to clipboard</span>
             </div>
             <div id="debugLogsContainer" class="debug-console-stream">
               <!-- Rendered dynamically -->
@@ -576,16 +607,22 @@
               <img src="../icons/icon.svg" alt="SynapseTab" width="36" height="36">
             </div>
             <div class="info-hero-content">
-              <h3>SynapseTab <span class="badge" id="infoVersionBadge">v1.2.0</span></h3>
-              <p>Ultra-lightweight, self-hosted workspace and tab state synchronization for Mozilla Firefox. Engineered
-                for multi-workstation setups without cloud reliance, telemetry, or account sign-ups.</p>
+              <h3>SynapseTab <span class="badge" id="infoVersionBadge">v1.6.0</span></h3>
+              <p>Ultra-lightweight, self-hosted workspace and tab state synchronization for Mozilla Firefox across personal
+                workstations without cloud reliance, telemetry, or account sign-ups</p>
             </div>
           </div>
 
           <div class="feature-card">
             <div class="card-header">
               <div class="card-header-title">
-                <span class="card-icon">🔗</span>
+                <span class="card-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                  </svg>
+                </span>
                 <span class="card-title">Project & Community Resources</span>
               </div>
             </div>
@@ -593,18 +630,20 @@
               <a href="https://github.com/marchacio/SynapseTab" target="_blank" rel="noopener noreferrer"
                 class="link-card-row">
                 <div class="link-card-left">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
                     <path
-                      d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
+                      d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22">
+                    </path>
                   </svg>
                   <span>GitHub Repository</span>
                 </div>
-                <span class="link-card-badge">marchacio/SynapseTab ↗</span>
+                <span class="link-card-badge">marchacio/SynapseTab</span>
               </a>
               <a href="https://github.com/marchacio/SynapseTab/issues" target="_blank" rel="noopener noreferrer"
                 class="link-card-row">
                 <div class="link-card-left">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                     stroke-linecap="round" stroke-linejoin="round">
                     <circle cx="12" cy="12" r="10"></circle>
                     <line x1="12" y1="8" x2="12" y2="12"></line>
@@ -612,19 +651,19 @@
                   </svg>
                   <span>Issue Tracker & Feedback</span>
                 </div>
-                <span class="link-card-badge">Open issues / Ideas ↗</span>
+                <span class="link-card-badge">Open issues</span>
               </a>
               <a href="https://github.com/marchacio/SynapseTab/releases" target="_blank" rel="noopener noreferrer"
                 class="link-card-row">
                 <div class="link-card-left">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                     stroke-linecap="round" stroke-linejoin="round">
                     <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
                     <line x1="7" y1="7" x2="7.01" y2="7"></line>
                   </svg>
                   <span>Releases & Updates</span>
                 </div>
-                <span class="link-card-badge">Changelog ↗</span>
+                <span class="link-card-badge">Changelog</span>
               </a>
             </div>
           </div>
@@ -632,14 +671,28 @@
           <div class="feature-card">
             <div class="card-header">
               <div class="card-header-title">
-                <span class="card-icon">💻</span>
+                <span class="card-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect>
+                    <rect x="9" y="9" width="6" height="6"></rect>
+                    <line x1="9" y1="1" x2="9" y2="4"></line>
+                    <line x1="15" y1="1" x2="15" y2="4"></line>
+                    <line x1="9" y1="20" x2="9" y2="23"></line>
+                    <line x1="15" y1="20" x2="15" y2="23"></line>
+                    <line x1="20" y1="9" x2="23" y2="9"></line>
+                    <line x1="20" y1="14" x2="23" y2="14"></line>
+                    <line x1="1" y1="9" x2="4" y2="9"></line>
+                    <line x1="1" y1="14" x2="4" y2="14"></line>
+                  </svg>
+                </span>
                 <span class="card-title">Runtime & Environment</span>
               </div>
             </div>
             <div class="specs-grid">
               <div class="spec-item">
                 <span class="spec-label">Extension Version</span>
-                <span class="spec-value" id="infoExtensionVersion">1.5.0</span>
+                <span class="spec-value" id="infoExtensionVersion">1.6.0</span>
               </div>
               <div class="spec-item">
                 <span class="spec-label">Platform Engine</span>
@@ -655,44 +708,50 @@
 
         <!-- 8. Destroy Section -->
         <main id="destroySection" class="main-content hidden">
-          <div class="section-title">
-            <h2 style="color: var(--md-sys-color-error);">Danger Zone</h2>
+          <div class="section-title section-title-danger">
+            <h2>Danger Zone</h2>
           </div>
 
           <div class="feature-card danger-zone">
             <div class="card-header">
               <div class="card-header-title">
-                <span class="card-icon">⚠️</span>
+                <span class="card-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <path
+                      d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z">
+                    </path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                  </svg>
+                </span>
                 <span class="card-title">Delete All Workspaces (Local & Remote Server)</span>
               </div>
             </div>
-            <p class="card-desc" style="color: var(--md-sys-color-on-surface); font-size: 13px;">
+            <p class="card-desc danger-desc">
               Permanently delete all saved workspaces and their associated tabs from both your local browser and your
-              remote SynapseTab sync server.
+              remote SynapseTab sync server
             </p>
 
-            <ul
-              style="margin: 0; padding-left: 18px; font-size: 12px; color: var(--md-sys-color-error); line-height: 1.6;">
-              <li>All local custom workspaces will be erased and reset to a single clean default workspace.</li>
+            <ul class="danger-list">
+              <li>All local custom workspaces will be erased and reset to a single clean default workspace</li>
               <li>All open tabs assigned to workspaces will be closed, leaving a single blank tab to keep your browser
-                window open.</li>
-              <li>The active workspace snapshot stored in Redis on your remote server will be deleted.</li>
-              <li>Existing historical backups in Server Backups will remain preserved unless individually deleted.</li>
+                window open</li>
+              <li>The active workspace snapshot stored in Redis on your remote server will be deleted</li>
+              <li>Existing historical backups in Server Backups will remain preserved unless individually deleted</li>
             </ul>
 
-            <div
-              style="margin-top: 10px; padding: 12px; background-color: rgba(0, 0, 0, 0.25); border-radius: var(--md-sys-shape-md); border: 1px solid rgba(255, 180, 171, 0.25);">
-              <label
-                style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-size: 12px; color: var(--md-sys-color-on-surface);">
-                <input type="checkbox" id="confirmDestroyCheckbox" style="margin-top: 2px;">
+            <div class="danger-confirm-box">
+              <label class="danger-confirm-label">
+                <input type="checkbox" id="confirmDestroyCheckbox">
                 <span>I understand that this action is permanent and will delete all saved workspaces locally and on the
-                  remote server.</span>
+                  remote server</span>
               </label>
             </div>
 
-            <div class="card-actions" style="margin-top: 8px;">
+            <div class="card-actions">
               <button id="executeDestroyBtn" class="btn btn-danger btn-block" disabled>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                   stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="3 6 5 6 21 6"></polyline>
                   <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -701,7 +760,7 @@
               </button>
             </div>
 
-            <div id="destroyFeedbackMsg" class="import-feedback hidden" style="margin-top: 8px;"></div>
+            <div id="destroyFeedbackMsg" class="import-feedback feedback-mt hidden"></div>
           </div>
         </main>
       </div>
@@ -710,7 +769,7 @@
     <!-- Footer -->
     <footer class="footer">
       <span id="lastSyncedText">Not yet synced</span>
-      <span class="version-tag">1.5.0</span>
+      <span class="version-tag">1.6.0</span>
     </footer>
 
     <!-- Workspace Edit & Customization Modal -->
@@ -725,7 +784,7 @@
           <!-- Workspace Title / Name -->
           <div class="form-group">
             <label for="wsEditNameInput">Workspace Title</label>
-            <input type="text" id="wsEditNameInput" class="styled-input" placeholder="e.g. Work, Research, Dev..."
+            <input type="text" id="wsEditNameInput" class="styled-input" placeholder="Work, Research, Dev"
               maxlength="32">
           </div>
 
@@ -740,11 +799,10 @@
             </div>
           </div>
 
-          <!-- Section: Emoji Selection -->
+          <!-- Section: Emoji Selection (Product feature for user workspace badges) -->
           <div id="wsEmojiSection" class="form-group">
             <label for="wsEmojiInput">Emoji Character</label>
-            <input type="text" id="wsEmojiInput" class="styled-input" placeholder="Type or pick an emoji..."
-              maxlength="4">
+            <input type="text" id="wsEmojiInput" class="styled-input" placeholder="Type or pick emoji" maxlength="4">
             <div class="emoji-grid" id="wsQuickEmojiGrid">
               <button type="button" class="emoji-btn" data-emoji="🚀">🚀</button>
               <button type="button" class="emoji-btn" data-emoji="💻">💻</button>
@@ -764,30 +822,22 @@
           <!-- Section: 3-Character Text Tag -->
           <div id="wsTextSection" class="form-group hidden">
             <label for="wsTagInput">3-Letter Abbreviation</label>
-            <input type="text" id="wsTagInput" class="styled-input" placeholder="e.g. NAV, DEV, DOC..." maxlength="3"
-              style="text-transform: uppercase; font-weight: 700; letter-spacing: 1px;">
+            <input type="text" id="wsTagInput" class="styled-input tag-input-uppercase" placeholder="NAV, DEV, DOC"
+              maxlength="3">
           </div>
 
-          <!-- Section: Color Swatch Picker (Always shown after customization fields) -->
+          <!-- Section: Color Swatch Picker -->
           <div id="wsColorSection" class="form-group">
             <label>Accent Color</label>
             <div class="color-palette" id="wsColorPalette">
-              <button type="button" class="color-swatch active" data-color="#d0bcff" style="background-color: #d0bcff;"
-                title="Lavender"></button>
-              <button type="button" class="color-swatch" data-color="#a8c7fa" style="background-color: #a8c7fa;"
-                title="Electric Blue"></button>
-              <button type="button" class="color-swatch" data-color="#7cd1ff" style="background-color: #7cd1ff;"
-                title="Teal Cyan"></button>
-              <button type="button" class="color-swatch" data-color="#7bd88f" style="background-color: #7bd88f;"
-                title="Emerald Green"></button>
-              <button type="button" class="color-swatch" data-color="#ffba28" style="background-color: #ffba28;"
-                title="Amber Yellow"></button>
-              <button type="button" class="color-swatch" data-color="#ffb4ab" style="background-color: #ffb4ab;"
-                title="Coral Red"></button>
-              <button type="button" class="color-swatch" data-color="#efb8c8" style="background-color: #efb8c8;"
-                title="Rose Pink"></button>
-              <button type="button" class="color-swatch" data-color="#bec6dc" style="background-color: #bec6dc;"
-                title="Slate"></button>
+              <button type="button" class="color-swatch active" data-color="#38bdf8" title="Signal Sky"></button>
+              <button type="button" class="color-swatch" data-color="#4cc38a" title="Emerald"></button>
+              <button type="button" class="color-swatch" data-color="#e5a93c" title="Amber"></button>
+              <button type="button" class="color-swatch" data-color="#e5484d" title="Coral"></button>
+              <button type="button" class="color-swatch" data-color="#818cf8" title="Indigo"></button>
+              <button type="button" class="color-swatch" data-color="#2dd4bf" title="Teal"></button>
+              <button type="button" class="color-swatch" data-color="#f472b6" title="Rose"></button>
+              <button type="button" class="color-swatch" data-color="#94a3b8" title="Slate"></button>
             </div>
           </div>
 
@@ -820,7 +870,12 @@
             <button type="button" id="promptDeleteWsBtn" class="btn btn-sm btn-ghost btn-danger">Delete</button>
             <button type="button" id="promptArchiveWsBtn" class="btn btn-sm btn-ghost btn-warning"
               title="Archive workspace">
-              <span>📦</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="21 8 21 21 3 21 3 8"></polyline>
+                <rect x="1" y="3" width="22" height="5"></rect>
+                <line x1="10" y1="12" x2="14" y2="12"></line>
+              </svg>
               <span id="promptArchiveWsText">Archive</span>
             </button>
           </div>
@@ -839,7 +894,7 @@
         <div class="restore-icon-container">
           <div class="restore-spinner-ring"></div>
           <div class="restore-icon-center" id="restoreIconCenter">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
               stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
@@ -849,16 +904,14 @@
         </div>
 
         <h2 id="restoreLoadingTitle" class="restore-loading-title">Restoring Workspaces & Tabs</h2>
-        <p id="restoreLoadingStatus" class="restore-loading-status">Materializing tabs in suspended state. Please
-          wait...</p>
+        <p id="restoreLoadingStatus" class="restore-loading-status">Materializing tabs in suspended state</p>
 
         <div class="restore-progress-container">
           <div id="restoreProgressBar" class="restore-progress-bar indeterminate"></div>
         </div>
 
         <div id="restoreLoadingDetail" class="restore-loading-detail">
-          This operation keeps tabs unloaded to preserve memory and network bandwidth. SynapseTab will remain in
-          foreground.
+          Tabs stay unloaded to preserve memory and network bandwidth
         </div>
 
         <div id="restoreCompletedActions" class="restore-completed-actions hidden">

@@ -16,9 +16,12 @@ export interface TestConnectionResult {
   error?: string;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+const HEALTH_REQUEST_TIMEOUT_MS = 5000;
+
 /**
  * HTTP Client communicating with the SynapseTab backend service.
- * Includes automatic protocol auto-detection (HTTP <-> HTTPS),
+ * Includes safe HTTP -> HTTPS protocol upgrade, request timeouts,
  * URL normalization, and self-healing storage updates.
  */
 export class SynapseApiClient {
@@ -37,14 +40,45 @@ export class SynapseApiClient {
   }
 
   /**
-   * Performs an HTTP request with automatic protocol auto-healing.
-   * If an HTTPS connection fails due to SSL/network errors on an HTTP-only server (or vice-versa),
-   * it transparently tries the alternate scheme and persists the working URL to storage.
+   * Executes fetch with an AbortController timeout, always clearing the timer.
+   */
+  private static async fetchWithTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Parses a JSON response safely, throwing a clear error if the server returned HTML or non-JSON text.
+   */
+  private static async parseJsonResponse<T>(response: Response, context: string): Promise<T> {
+    try {
+      return (await response.json()) as T;
+    } catch (err: any) {
+      const contentType = response.headers?.get?.('content-type') || 'unknown';
+      throw new Error(
+        `${context}: invalid JSON response (HTTP ${response.status ?? 'unknown'}, content-type: ${contentType}): ${err?.message || 'parse error'}`
+      );
+    }
+  }
+
+  /**
+   * Performs an HTTP request with safe protocol auto-upgrade (HTTP -> HTTPS only).
+   * Never downgrades HTTPS to HTTP to prevent transmitting secrets or tab data in plaintext.
    */
   private static async fetchWithAutoHeal(
     settings: SynapseSettings,
     path: string,
-    init: RequestInit
+    init: RequestInit,
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
   ): Promise<Response> {
     const primaryBase = this.normalizeUrl(settings.backendUrl);
     const primaryUrl = `${primaryBase}${path}`;
@@ -55,28 +89,21 @@ export class SynapseApiClient {
     const fetchInit: RequestInit = canUseKeepalive ? { ...init, keepalive: true } : init;
 
     try {
-      const response = await fetch(primaryUrl, fetchInit);
-      return response;
+      return await this.fetchWithTimeout(primaryUrl, fetchInit, timeoutMs);
     } catch (primaryErr: any) {
-      // Determine alternative protocol
-      let altBase: string | null = null;
-      if (primaryBase.startsWith('https://')) {
-        altBase = primaryBase.replace(/^https:\/\//i, 'http://');
-      } else if (primaryBase.startsWith('http://')) {
-        altBase = primaryBase.replace(/^http:\/\//i, 'https://');
-      }
-
-      if (altBase) {
+      // Only allow automatic upgrade from HTTP to HTTPS on network errors (never downgrade HTTPS -> HTTP)
+      if (primaryBase.startsWith('http://') && primaryErr?.name !== 'AbortError') {
+        const altBase = primaryBase.replace(/^http:\/\//i, 'https://');
         const altUrl = `${altBase}${path}`;
         try {
-          const altResponse = await fetch(altUrl, fetchInit);
+          const altResponse = await this.fetchWithTimeout(altUrl, fetchInit, timeoutMs);
           if (altResponse.ok || altResponse.status < 500) {
             // Auto-heal the setting in memory and in browser storage
             settings.backendUrl = altBase;
             if (typeof browser !== 'undefined' && browser.storage?.local) {
               browser.storage.local.get('settings').then((data) => {
                 if (data?.settings) {
-                  data.settings.backendUrl = altBase!;
+                  data.settings.backendUrl = altBase;
                   browser.storage.local.set({ settings: data.settings }).catch(() => {});
                 }
               }).catch(() => {});
@@ -84,7 +111,7 @@ export class SynapseApiClient {
             return altResponse;
           }
         } catch {
-          // Alt scheme also failed; rethrow primary error below
+          // HTTPS upgrade also failed; rethrow primary error below
         }
       }
 
@@ -93,15 +120,14 @@ export class SynapseApiClient {
   }
 
   /**
-   * Probes the server health endpoint with intelligent protocol auto-detection.
-   * If HTTPS fails on an HTTP server (e.g. SSL_ERROR_RX_RECORD_TOO_LONG),
-   * it automatically tests HTTP and returns the working URL.
+   * Probes the server health endpoint with explicit protocol auto-detection.
+   * Does not send Authorization headers since /api/v1/health is unauthenticated.
    */
-  static async testConnection(rawUrl: string, secret?: string): Promise<TestConnectionResult> {
+  static async testConnection(rawUrl: string, _secret?: string): Promise<TestConnectionResult> {
     const normalized = this.normalizeUrl(rawUrl);
     const candidates = [normalized];
 
-    // Add alternate protocol candidate
+    // Add alternate protocol candidate for explicit health probe
     if (normalized.startsWith('https://')) {
       candidates.push(normalized.replace(/^https:\/\//i, 'http://'));
     } else if (normalized.startsWith('http://')) {
@@ -113,13 +139,17 @@ export class SynapseApiClient {
     for (const candidate of candidates) {
       const startTime = performance.now();
       try {
-        const response = await fetch(`${candidate}/api/v1/health`, {
-          method: 'GET',
-          headers: secret ? { Authorization: `Bearer ${secret}` } : {},
-        });
+        const response = await this.fetchWithTimeout(
+          `${candidate}/api/v1/health`,
+          { method: 'GET' },
+          HEALTH_REQUEST_TIMEOUT_MS
+        );
 
         if (response.ok) {
-          const data = await response.json();
+          const data = await this.parseJsonResponse<{ status?: string; redis?: string }>(
+            response,
+            'Health check failed'
+          );
           const latencyMs = Math.round(performance.now() - startTime);
           return {
             ok: true,
@@ -168,7 +198,7 @@ export class SynapseApiClient {
       throw new Error(`Sync fetch failed (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as SyncPayload;
+    return await this.parseJsonResponse<SyncPayload>(response, 'Sync fetch failed');
   }
 
   /**
@@ -180,6 +210,15 @@ export class SynapseApiClient {
   ): Promise<{ status: string; updated_at: number; version?: number }> {
     const userId = settings.userId || 'default';
 
+    // Strip internal localTabId before serialization for lighter, schema-compliant payloads
+    const sanitizedPayload: SyncPayload = {
+      ...payload,
+      workspaces: (payload.workspaces || []).map((ws) => ({
+        ...ws,
+        tabs: (ws.tabs || []).map(({ localTabId: _localTabId, ...tabRest }) => tabRest),
+      })),
+    };
+
     const response = await this.fetchWithAutoHeal(settings, '/api/v1/sync', {
       method: 'POST',
       headers: {
@@ -187,7 +226,7 @@ export class SynapseApiClient {
         'Authorization': `Bearer ${settings.syncSecret}`,
         'X-User-Id': userId,
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(sanitizedPayload),
     });
 
     if (!response.ok) {
@@ -195,7 +234,10 @@ export class SynapseApiClient {
       throw new Error(`Sync push failed (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as { status: string; updated_at: number; version?: number };
+    return await this.parseJsonResponse<{ status: string; updated_at: number; version?: number }>(
+      response,
+      'Sync push failed'
+    );
   }
 
   /**
@@ -203,9 +245,12 @@ export class SynapseApiClient {
    */
   static async checkHealth(settings: SynapseSettings): Promise<boolean> {
     try {
-      const response = await this.fetchWithAutoHeal(settings, '/api/v1/health', {
-        method: 'GET',
-      });
+      const response = await this.fetchWithAutoHeal(
+        settings,
+        '/api/v1/health',
+        { method: 'GET' },
+        HEALTH_REQUEST_TIMEOUT_MS
+      );
       return response.ok;
     } catch {
       return false;
@@ -231,7 +276,7 @@ export class SynapseApiClient {
       throw new Error(`Failed to list backups (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as BackupListResponse;
+    return await this.parseJsonResponse<BackupListResponse>(response, 'Failed to list backups');
   }
 
   /**
@@ -257,7 +302,7 @@ export class SynapseApiClient {
       throw new Error(`Failed to get backup (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as BackupRecord;
+    return await this.parseJsonResponse<BackupRecord>(response, 'Failed to get backup');
   }
 
   /**
@@ -279,7 +324,7 @@ export class SynapseApiClient {
       throw new Error(`Failed to create backup (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as BackupRecord;
+    return await this.parseJsonResponse<BackupRecord>(response, 'Failed to create backup');
   }
 
   /**
@@ -308,12 +353,12 @@ export class SynapseApiClient {
       throw new Error(`Failed to restore backup (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as {
+    return await this.parseJsonResponse<{
       status: string;
       message: string;
       restored_snapshot: SyncPayload;
       backup?: any;
-    };
+    }>(response, 'Failed to restore backup');
   }
 
   /**
@@ -342,7 +387,7 @@ export class SynapseApiClient {
       throw new Error(`Failed to download backup (${response.status}): ${errorText}`);
     }
 
-    return await response.json();
+    return await this.parseJsonResponse<any>(response, 'Failed to download backup');
   }
 
   /**
@@ -371,7 +416,10 @@ export class SynapseApiClient {
       throw new Error(`Failed to delete backup (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as { status: string; message: string };
+    return await this.parseJsonResponse<{ status: string; message: string }>(
+      response,
+      'Failed to delete backup'
+    );
   }
 
   /**
@@ -398,7 +446,10 @@ export class SynapseApiClient {
       throw new Error(`Failed to update backup config (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as { status: string; config: BackupConfig };
+    return await this.parseJsonResponse<{ status: string; config: BackupConfig }>(
+      response,
+      'Failed to update backup config'
+    );
   }
 
   /**
@@ -422,6 +473,9 @@ export class SynapseApiClient {
       throw new Error(`Failed to delete remote workspaces (${response.status}): ${errorText}`);
     }
 
-    return (await response.json()) as { status: string; message: string; deleted?: boolean };
+    return await this.parseJsonResponse<{ status: string; message: string; deleted?: boolean }>(
+      response,
+      'Failed to delete remote workspaces'
+    );
   }
 }

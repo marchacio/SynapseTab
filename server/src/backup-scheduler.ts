@@ -2,11 +2,12 @@ import {
   getUserIdsWithWorkspaces,
   getWorkspaceSnapshot,
   getBackupConfig,
-  listBackups,
+  getLatestBackupTimestamp,
   saveBackup,
 } from './redis.js';
-import { BackupRecord, BackupFrequency, TabItem } from './types.js';
-import { exportToSynapseFormat } from './backup-format.js';
+import { BackupRecord, BackupFrequency } from './types.js';
+
+export const APP_VERSION = '1.6.0';
 
 export const INTERVAL_DURATIONS_MS: Record<Exclude<BackupFrequency, 'disabled'>, number> = {
   hourly: 60 * 60 * 1000,
@@ -56,37 +57,36 @@ export class BackupScheduler {
       const userIds = await getUserIdsWithWorkspaces();
 
       for (const userId of userIds) {
-        const snapshot = await getWorkspaceSnapshot(userId);
-        if (!snapshot || !snapshot.workspaces || snapshot.workspaces.length === 0) {
-          continue;
-        }
+        try {
+          const backupConfig = await getBackupConfig(userId);
+          if (backupConfig.interval === 'disabled') {
+            continue;
+          }
 
-        const backupConfig = await getBackupConfig(userId);
-        if (backupConfig.interval === 'disabled') {
-          continue;
-        }
+          const requiredMs = INTERVAL_DURATIONS_MS[backupConfig.interval];
+          if (!requiredMs) {
+            continue;
+          }
 
-        const requiredMs = INTERVAL_DURATIONS_MS[backupConfig.interval];
-        if (!requiredMs) {
-          continue;
-        }
+          const lastBackupTime = await getLatestBackupTimestamp(userId);
+          const elapsed = Date.now() - lastBackupTime;
 
-        const pastBackups = await listBackups(userId);
-        const lastBackupTime = pastBackups.length > 0 ? pastBackups[0].timestamp : 0;
-        const elapsed = Date.now() - lastBackupTime;
+          if (elapsed < requiredMs) {
+            continue;
+          }
 
-        if (elapsed >= requiredMs) {
+          const snapshot = await getWorkspaceSnapshot(userId);
+          if (!snapshot || !snapshot.workspaces || snapshot.workspaces.length === 0) {
+            continue;
+          }
+
           const backupId = `bk_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
           const totalTabs = snapshot.workspaces.reduce(
             (acc, ws) => acc + (ws.tabs ? ws.tabs.length : 0),
             0
           );
 
-          const pinnedTabs: TabItem[] = snapshot.workspaces.flatMap((w) =>
-            (w.tabs || []).filter((t) => t.pinned)
-          );
-          const backupJson = exportToSynapseFormat(snapshot.workspaces, pinnedTabs, '1.5.0');
-
+          // Persist only snapshot in Redis; native export is synthesized on-demand
           const record: BackupRecord = {
             id: backupId,
             timestamp: Date.now(),
@@ -95,12 +95,16 @@ export class BackupScheduler {
             tabs_count: totalTabs,
             client_id: snapshot.client_id,
             snapshot,
-            backup: backupJson,
           };
 
           await saveBackup(userId, record, backupConfig.retentionCopies);
           backupsCreated++;
           console.log(`[BackupScheduler] Created scheduled backup ${backupId} for user ${userId}`);
+        } catch (userErr: any) {
+          console.error(
+            `[BackupScheduler User Error] Failed processing user ${userId}:`,
+            userErr?.message ?? userErr
+          );
         }
       }
     } catch (err: any) {

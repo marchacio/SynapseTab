@@ -53,29 +53,30 @@ export interface SynapseTabImportResult {
 
 export type BackupFormatType = 'synapsetab' | 'stg' | 'unknown';
 
+const DANGEROUS_WORKSPACE_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
- * Sanitizes URLs to ensure compatibility, privacy, and safety.
+ * Sanitizes URLs to ensure compatibility, privacy, and safety (fail-closed).
  */
 export function sanitizeTabUrl(rawUrl?: string): string {
   if (!rawUrl || typeof rawUrl !== 'string') return 'about:blank';
-  const trimmed = rawUrl.trim();
-  if (
-    trimmed.toLowerCase().startsWith('javascript:') ||
-    trimmed.toLowerCase().startsWith('data:text/html') ||
-    trimmed.toLowerCase().startsWith('vbscript:')
-  ) {
+  const cleaned = rawUrl.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!cleaned) return 'about:blank';
+
+  const lower = cleaned.toLowerCase();
+  if (lower === 'about:blank' || lower === 'about:newtab') {
+    return lower;
+  }
+
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return cleaned;
+    }
+    return 'about:blank';
+  } catch {
     return 'about:blank';
   }
-  if (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed === 'about:blank' ||
-    trimmed === 'about:newtab' ||
-    trimmed.startsWith('moz-extension://')
-  ) {
-    return trimmed;
-  }
-  return trimmed || 'about:blank';
 }
 
 /**
@@ -98,7 +99,7 @@ export function detectBackupFormat(raw: any): BackupFormatType {
 export function exportToSynapseFormat(
   workspaces: Workspace[],
   pinnedTabs: TabItem[] = [],
-  appVersion: string = '1.5.0'
+  appVersion: string = '1.6.0'
 ): SynapseTabBackupData {
   const exportedWorkspaces: SynapseTabBackupWorkspace[] = workspaces.map((ws, wsIdx) => ({
     id: ws.id,
@@ -181,8 +182,13 @@ export function importFromSynapseFormat(raw: any): SynapseTabImportResult {
       };
     });
 
+    const workspaceId =
+      rw.id && typeof rw.id === 'string' && !DANGEROUS_WORKSPACE_IDS.has(rw.id)
+        ? rw.id
+        : `ws-${rwIdx + 1}`;
+
     return {
-      id: rw.id && typeof rw.id === 'string' ? rw.id : `ws-${rwIdx + 1}`,
+      id: workspaceId,
       name: isDivider
         ? (typeof rw.name === 'string' ? rw.name : '')
         : (rw.name && typeof rw.name === 'string' ? rw.name : `Workspace ${rwIdx + 1}`),

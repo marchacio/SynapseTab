@@ -1,5 +1,5 @@
 /**
- * Android Material 3 (Material You) Layout & Responsive Systems
+ * Graphite Dark Layout & Responsive Systems
  * SynapseTab Workspace & Tab Synchronization
  */
 
@@ -15,15 +15,15 @@
 
 html,
 body {
-  width: 480px;
-  min-width: 480px;
-  max-width: 480px;
+  width: 460px;
+  min-width: 460px;
+  max-width: 460px;
   height: 560px;
   max-height: 600px;
   margin: 0;
   padding: 0;
-  background-color: var(--md-sys-color-surface);
-  color: var(--md-sys-color-on-surface);
+  background-color: var(--bg-page);
+  color: var(--text-primary);
   font-family: var(--md-sys-typescale-font-family);
   font-size: 13px;
   line-height: 1.5;
@@ -33,50 +33,49 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Material 3 Tonal Scrollbars */
+/* Calibrated Graphite Scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--md-sys-color-surface);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-full);
+  background: rgba(237, 237, 237, 0.14);
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--md-sys-color-outline);
+  background: rgba(237, 237, 237, 0.24);
 }
 
 .app-container {
   width: 100%;
-  max-width: 480px;
+  max-width: 460px;
   height: 100%;
   max-height: 600px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   box-sizing: border-box;
-  background-color: var(--md-sys-color-surface);
+  background-color: var(--bg-page);
 }
 
 /* ==========================================================================
-   2. Header (Material 3 Top App Bar)
+   2. Header (Instrument Bar)
    ========================================================================== */
 
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  background-color: rgba(27, 27, 32, 0.9);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  height: 52px;
+  padding: 0 16px;
+  background-color: var(--bg-deepest);
+  border-bottom: 1px solid var(--border-hairline);
   position: sticky;
   top: 0;
   z-index: 20;
@@ -89,17 +88,17 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .logo-mark {
   width: 32px;
   height: 32px;
-  border-radius: var(--md-sys-shape-sm);
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 0 16px rgba(208, 188, 255, 0.2);
 }
 
 .logo-mark img {
@@ -111,21 +110,17 @@ body {
 
 .brand-text {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  align-items: flex-start;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .brand-text h1 {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.2px;
-  color: var(--md-sys-color-on-surface);
-  line-height: 1.1;
-}
-
-.brand-text h1 span {
-  color: var(--md-sys-color-primary);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--text-primary);
+  line-height: 1.2;
 }
 
 .header-actions {
@@ -160,12 +155,12 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: thin;
-  scrollbar-color: var(--md-sys-color-outline-variant) var(--md-sys-color-surface);
+  scrollbar-color: rgba(237, 237, 237, 0.14) transparent;
   box-sizing: border-box;
 }
 
 .main-content {
-  padding: 14px 16px;
+  padding: 16px;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -182,14 +177,18 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
 
 .section-title h2 {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--md-sys-color-outline);
+  letter-spacing: 0;
+  color: var(--text-primary);
+}
+
+.section-title-danger h2 {
+  color: var(--status-negative);
 }
 
 .section-subtitle {
@@ -197,17 +196,18 @@ body {
   align-items: center;
   justify-content: space-between;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--md-sys-color-outline);
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-top: 4px;
 }
 
 /* ==========================================================================
-   4. Dedicated Tab / Full-Page Mode (Material 3 Full Window App)
+   4. Dedicated Tab / Full-Page Mode (Full-Viewport Workstation Shell)
    ========================================================================== */
 
 html:has(body.tab-mode),
 body.tab-mode {
-  width: 100vw;
+  width: 100%;
   min-width: 100%;
   max-width: 100%;
   height: auto;
@@ -215,27 +215,32 @@ body.tab-mode {
   max-height: none;
   overflow-y: auto;
   overflow-x: hidden;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 36px 24px 64px 24px;
-  background: radial-gradient(circle at 50% 0%, #1e1f27 0%, #101015 85%);
+  display: block;
+  padding: 0;
+  margin: 0;
+  background-color: var(--bg-page);
 }
 
 body.tab-mode .app-container {
   width: 100%;
-  max-width: 960px;
+  max-width: none;
   height: auto;
-  min-height: 640px;
+  min-height: 100vh;
   max-height: none;
-  background-color: var(--md-sys-color-surface-container);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-xl);
-  box-shadow: var(--md-sys-elevation-3);
-  overflow: hidden;
+  background-color: var(--bg-page);
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+body.tab-mode .header {
+  height: 56px;
+  padding: 0 24px;
 }
 
 body.tab-mode .layout-body {
+  flex: 1;
   overflow: visible;
   height: auto;
 }
@@ -243,21 +248,31 @@ body.tab-mode .layout-body {
 body.tab-mode .sidebar-nav {
   display: flex;
   flex-direction: column;
-  width: 230px;
-  background-color: var(--md-sys-color-surface-container-low);
-  border-right: 1px solid var(--md-sys-color-outline-variant);
+  width: 240px;
+  background-color: var(--bg-deepest);
+  border-right: 1px solid var(--border-hairline);
   padding: 16px 12px;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 body.tab-mode .content-viewport {
   overflow: visible;
   height: auto;
+  background-color: var(--bg-page);
 }
 
 body.tab-mode .main-content {
+  width: 100%;
+  max-width: 1040px;
   padding: 24px 32px;
+  gap: 16px;
+}
+
+body.tab-mode .section-title h2 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
 }
 
 /* ==========================================================================
@@ -265,23 +280,42 @@ body.tab-mode .main-content {
    ========================================================================== */
 
 .footer {
-  padding: 10px 16px;
-  border-top: 1px solid var(--md-sys-color-outline-variant);
+  height: 36px;
+  padding: 0 16px;
+  border-top: 1px solid var(--border-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  color: var(--md-sys-color-outline);
-  background-color: rgba(19, 19, 24, 0.95);
+  color: var(--text-muted);
+  background-color: var(--bg-deepest);
   flex-shrink: 0;
   width: 100%;
   box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+}
+
+body.tab-mode .footer {
+  padding: 0 24px;
 }
 
 .version-tag {
   font-family: var(--md-sys-typescale-font-mono);
-  background-color: var(--md-sys-color-surface-container-highest);
-  padding: 2px 6px;
-  border-radius: var(--md-sys-shape-xs);
-  color: var(--md-sys-color-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  background-color: var(--bg-raised);
+  border: 1px solid var(--border-hairline);
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+    border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+    color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+
+.version-tag:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }

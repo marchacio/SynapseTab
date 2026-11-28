@@ -1,10 +1,12 @@
-import Fastify, { FastifyInstance } from 'fastify';
+import Fastify, { FastifyError, FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import { config } from './config.js';
 import { createRedisClient, closeRedis } from './redis.js';
 import { registerRoutes } from './routes.js';
 import { BackupScheduler } from './backup-scheduler.js';
 import { Redis as RedisClient } from 'ioredis';
+
+const DEFAULT_DEV_SYNC_SECRET = 'synapse_dev_secret_123';
 
 export interface BuildServerOptions {
   customRedis?: RedisClient;
@@ -16,20 +18,50 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   const app = Fastify({
     trustProxy: true,
     bodyLimit: 25 * 1024 * 1024,
+    routerOptions: {
+      maxParamLength: 256,
+    },
     logger: process.env.NODE_ENV === 'test' ? false : {
       level: 'info',
     },
     ajv: {
       customOptions: {
         coerceTypes: false,
-        allErrors: true,
+        allErrors: false,
       },
     },
   });
 
   await app.register(cors, {
-    origin: true,
+    origin: (origin, cb) => {
+      if (!origin) {
+        cb(null, true);
+        return;
+      }
+      if (config.corsOrigins && config.corsOrigins.length > 0) {
+        cb(null, config.corsOrigins.includes(origin));
+        return;
+      }
+      cb(null, origin.startsWith('moz-extension://'));
+    },
     methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+  });
+
+  app.setErrorHandler((error, _request, reply) => {
+    const err = error as FastifyError;
+    if (err.validation || (err.statusCode && err.statusCode >= 400 && err.statusCode < 500)) {
+      const statusCode = err.statusCode || 400;
+      return reply.status(statusCode).send({
+        error: statusCode === 400 ? 'Bad Request' : err.name || 'Client Error',
+        message: err.message,
+      });
+    }
+
+    app.log.error(error);
+    return reply.status(500).send({
+      error: 'Internal Server Error',
+      message: 'An unexpected internal error occurred',
+    });
   });
 
   // Initialize Redis
@@ -53,7 +85,35 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
 
 async function start() {
   try {
+    if (process.env.NODE_ENV === 'production' && config.syncSecret === DEFAULT_DEV_SYNC_SECRET) {
+      console.warn(
+        '[SECURITY WARNING] Default development SYNC_SECRET is active in production mode. Configure a strong SYNC_SECRET immediately.'
+      );
+    }
+
     const server = await buildServer();
+
+    let isShuttingDown = false;
+    const shutdown = async (signal: string) => {
+      if (isShuttingDown) return;
+      isShuttingDown = true;
+      console.log(`[SynapseTab Server] Received ${signal}, shutting down gracefully...`);
+      try {
+        await server.close();
+        await closeRedis();
+        process.exit(0);
+      } catch (shutdownErr) {
+        console.error('[SynapseTab Server Shutdown Error]', shutdownErr);
+        process.exit(1);
+      }
+    };
+
+    process.on('SIGINT', () => {
+      void shutdown('SIGINT');
+    });
+    process.on('SIGTERM', () => {
+      void shutdown('SIGTERM');
+    });
 
     await server.listen({
       port: config.port,

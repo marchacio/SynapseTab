@@ -51,6 +51,10 @@ export function getBackupIndexKey(userId: string): string {
   return `tabvortex:backups:index:${userId}`;
 }
 
+export function getBackupMetaKey(userId: string): string {
+  return `tabvortex:backups:meta:${userId}`;
+}
+
 export function getBackupDataKey(userId: string, backupId: string): string {
   return `tabvortex:backup:${userId}:${backupId}`;
 }
@@ -69,8 +73,10 @@ export async function saveWorkspaceSnapshot(
 ): Promise<void> {
   const redis = getRedisClient();
   const key = getWorkspaceRedisKey(userId);
-  await redis.set(key, JSON.stringify(payload));
-  await redis.sadd(getUsersSetKey(), userId);
+  const pipeline = redis.pipeline();
+  pipeline.set(key, JSON.stringify(payload));
+  pipeline.sadd(getUsersSetKey(), userId);
+  await pipeline.exec();
 }
 
 export async function getWorkspaceSnapshot(
@@ -82,7 +88,12 @@ export async function getWorkspaceSnapshot(
   if (!data) {
     return null;
   }
-  return JSON.parse(data) as SyncPayload;
+  try {
+    return JSON.parse(data) as SyncPayload;
+  } catch (err) {
+    console.warn(`[Redis] Corrupted workspace snapshot for user ${userId}:`, err);
+    return null;
+  }
 }
 
 export async function deleteWorkspaceSnapshot(
@@ -102,23 +113,40 @@ export async function saveBackup(
   const redis = getRedisClient();
   const dataKey = getBackupDataKey(userId, record.id);
   const indexKey = getBackupIndexKey(userId);
+  const metaKey = getBackupMetaKey(userId);
 
-  // Save full record data
-  await redis.set(dataKey, JSON.stringify(record));
-  // Add to sorted set indexed by timestamp
-  await redis.zadd(indexKey, record.timestamp, record.id);
-  await redis.sadd(getUsersSetKey(), userId);
+  const serialized = JSON.stringify(record);
+  const sizeBytes = record.size_bytes ?? Buffer.byteLength(serialized, 'utf8');
+  const metadata: BackupMetadata = {
+    id: record.id,
+    timestamp: record.timestamp,
+    reason: record.reason,
+    workspaces_count: record.workspaces_count,
+    tabs_count: record.tabs_count,
+    client_id: record.client_id,
+    size_bytes: sizeBytes,
+  };
+
+  const pipeline = redis.pipeline();
+  pipeline.set(dataKey, serialized);
+  pipeline.zadd(indexKey, record.timestamp, record.id);
+  pipeline.hset(metaKey, record.id, JSON.stringify(metadata));
+  pipeline.sadd(getUsersSetKey(), userId);
+  pipeline.zcard(indexKey);
+  const results = await pipeline.exec();
 
   // Retention pruning
-  const totalCount = await redis.zcard(indexKey);
+  const totalCount = Number(results?.[4]?.[1] ?? 0);
   if (totalCount > maxCopies) {
     const removeCount = totalCount - maxCopies;
     const oldBackupIds = await redis.zrange(indexKey, 0, removeCount - 1);
     if (oldBackupIds.length > 0) {
-      for (const oldId of oldBackupIds) {
-        await redis.del(getBackupDataKey(userId, oldId));
-      }
-      await redis.zrem(indexKey, ...oldBackupIds);
+      const oldKeys = oldBackupIds.map((oldId) => getBackupDataKey(userId, oldId));
+      const prunePipeline = redis.pipeline();
+      prunePipeline.del(...oldKeys);
+      prunePipeline.zrem(indexKey, ...oldBackupIds);
+      prunePipeline.hdel(metaKey, ...oldBackupIds);
+      await prunePipeline.exec();
     }
   }
 }
@@ -126,34 +154,69 @@ export async function saveBackup(
 export async function listBackups(userId: string): Promise<BackupMetadata[]> {
   const redis = getRedisClient();
   const indexKey = getBackupIndexKey(userId);
+  const metaKey = getBackupMetaKey(userId);
   const backupIds = await redis.zrevrange(indexKey, 0, -1);
 
   if (!backupIds || backupIds.length === 0) {
     return [];
   }
 
-  const results: BackupMetadata[] = [];
-  for (const id of backupIds) {
-    const raw = await redis.get(getBackupDataKey(userId, id));
-    if (raw) {
+  const metaValues = await redis.hmget(metaKey, ...backupIds);
+  const parsedMetaByIndex = new Array<BackupMetadata | null>(backupIds.length).fill(null);
+  const missingIndices: number[] = [];
+
+  for (let i = 0; i < backupIds.length; i++) {
+    const rawMeta = metaValues[i];
+    if (rawMeta) {
+      try {
+        parsedMetaByIndex[i] = JSON.parse(rawMeta) as BackupMetadata;
+        continue;
+      } catch {
+        // Fallback to parsing full record if metadata JSON is corrupted
+      }
+    }
+    missingIndices.push(i);
+  }
+
+  // Fallback for legacy backups (<= 1.5.x) not yet stored in metaKey hash
+  if (missingIndices.length > 0) {
+    const missingKeys = missingIndices.map((idx) => getBackupDataKey(userId, backupIds[idx]));
+    const fallbackValues = await redis.mget(...missingKeys);
+    for (let j = 0; j < missingIndices.length; j++) {
+      const idx = missingIndices[j];
+      const raw = fallbackValues[j];
+      if (!raw) {
+        continue;
+      }
       try {
         const record = JSON.parse(raw) as BackupRecord;
-        results.push({
+        parsedMetaByIndex[idx] = {
           id: record.id,
           timestamp: record.timestamp,
           reason: record.reason,
           workspaces_count: record.workspaces_count,
           tabs_count: record.tabs_count,
           client_id: record.client_id,
-          size_bytes: record.size_bytes ?? raw.length,
-        });
+          size_bytes: record.size_bytes ?? Buffer.byteLength(raw, 'utf8'),
+        };
       } catch {
         // Skip malformed records
       }
     }
   }
 
-  return results;
+  return parsedMetaByIndex.filter((item): item is BackupMetadata => item !== null);
+}
+
+export async function getLatestBackupTimestamp(userId: string): Promise<number> {
+  const redis = getRedisClient();
+  const indexKey = getBackupIndexKey(userId);
+  const result = await redis.zrevrange(indexKey, 0, 0, 'WITHSCORES');
+  if (!result || result.length < 2) {
+    return 0;
+  }
+  const score = Number(result[1]);
+  return Number.isFinite(score) ? score : 0;
 }
 
 export async function getBackup(
@@ -165,7 +228,12 @@ export async function getBackup(
   if (!raw) {
     return null;
   }
-  return JSON.parse(raw) as BackupRecord;
+  try {
+    return JSON.parse(raw) as BackupRecord;
+  } catch (err) {
+    console.warn(`[Redis] Corrupted backup record ${backupId} for user ${userId}:`, err);
+    return null;
+  }
 }
 
 export async function deleteBackup(
@@ -175,9 +243,16 @@ export async function deleteBackup(
   const redis = getRedisClient();
   const indexKey = getBackupIndexKey(userId);
   const dataKey = getBackupDataKey(userId, backupId);
+  const metaKey = getBackupMetaKey(userId);
 
-  const removedFromIndex = await redis.zrem(indexKey, backupId);
-  const removedData = await redis.del(dataKey);
+  const pipeline = redis.pipeline();
+  pipeline.zrem(indexKey, backupId);
+  pipeline.del(dataKey);
+  pipeline.hdel(metaKey, backupId);
+  const results = await pipeline.exec();
+
+  const removedFromIndex = Number(results?.[0]?.[1] ?? 0);
+  const removedData = Number(results?.[1]?.[1] ?? 0);
 
   return removedFromIndex > 0 || removedData > 0;
 }
@@ -206,8 +281,10 @@ export async function setBackupConfig(
   backupConfig: BackupConfig
 ): Promise<void> {
   const redis = getRedisClient();
-  await redis.set(getBackupConfigKey(userId), JSON.stringify(backupConfig));
-  await redis.sadd(getUsersSetKey(), userId);
+  const pipeline = redis.pipeline();
+  pipeline.set(getBackupConfigKey(userId), JSON.stringify(backupConfig));
+  pipeline.sadd(getUsersSetKey(), userId);
+  await pipeline.exec();
 }
 
 export async function getUserIdsWithWorkspaces(): Promise<string[]> {

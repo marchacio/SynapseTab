@@ -8,6 +8,22 @@ import {
 export { hslToRgb, getPerceivedBrightness, getContrastingTextColor };
 
 
+let canvas16: OffscreenCanvas | null = null;
+let canvas32: OffscreenCanvas | null = null;
+let lastAppliedSignature: string | null = null;
+
+function getIconCanvas(size: number): OffscreenCanvas {
+  if (size === 16) {
+    if (!canvas16) canvas16 = new OffscreenCanvas(16, 16);
+    return canvas16;
+  }
+  if (size === 32) {
+    if (!canvas32) canvas32 = new OffscreenCanvas(32, 32);
+    return canvas32;
+  }
+  return new OffscreenCanvas(size, size);
+}
+
 function drawRoundedRect(
   ctx: OffscreenCanvasRenderingContext2D,
   x: number,
@@ -37,14 +53,14 @@ export function renderWorkspaceIcon(ws: StoredWorkspace, size: number): ImageDat
     return null;
   }
 
-  const canvas = new OffscreenCanvas(size, size);
+  const canvas = getIconCanvas(size);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
   ctx.clearRect(0, 0, size, size);
 
   const customType = ws.customType || (ws.icon ? 'emoji' : ws.color ? 'color' : 'default');
-  const color = ws.color || '#d0bcff';
+  const color = ws.color || '#38bdf8';
 
   if (customType === 'emoji') {
     const emoji = ws.customValue || ws.icon || '🚀';
@@ -53,7 +69,7 @@ export function renderWorkspaceIcon(ws: StoredWorkspace, size: number): ImageDat
     ctx.font = `${Math.floor(size * 0.82)}px sans-serif`;
     ctx.fillText(emoji, size / 2, size / 2 + Math.floor(size * 0.05));
   } else if (customType === 'text') {
-    const tag = (ws.customValue || ws.name.slice(0, 3) || 'WS').slice(0, 3).toUpperCase();
+    const tag = (ws.customValue || (ws.name || '').slice(0, 3) || 'WS').slice(0, 3).toUpperCase();
     ctx.fillStyle = color;
     const radius = Math.floor(size * 0.25);
     drawRoundedRect(ctx, 1, 1, size - 2, size - 2, radius);
@@ -102,10 +118,18 @@ export async function updateActionIcon(targetWorkspace?: StoredWorkspace): Promi
   try {
     let ws = targetWorkspace;
     if (!ws) {
-      const activeWsId = await WorkspaceManager.getActiveWorkspaceId();
-      const storedWorkspaces = await WorkspaceManager.getStoredWorkspaces();
+      const { workspaces: storedWorkspaces, activeWorkspaceId: activeWsId } =
+        await WorkspaceManager.getWorkspacesAndActiveId();
       ws = storedWorkspaces.find((w) => w.id === activeWsId && !w.isDivider && !w.isArchived) ||
         storedWorkspaces.find((w) => !w.isDivider && !w.isArchived);
+    }
+
+    const signature = ws
+      ? `${ws.id}|${ws.name || ''}|${ws.customType || ''}|${ws.customValue || ''}|${ws.color || ''}|${ws.icon || ''}`
+      : '__DEFAULT_FALLBACK__';
+
+    if (signature === lastAppliedSignature) {
+      return;
     }
 
     if (!ws) {
@@ -116,10 +140,11 @@ export async function updateActionIcon(targetWorkspace?: StoredWorkspace): Promi
         },
       });
       await browser.action.setTitle({ title: 'SynapseTab Workspaces' });
+      lastAppliedSignature = signature;
       return;
     }
 
-    await browser.action.setTitle({ title: `SynapseTab - ${ws.name}` });
+    await browser.action.setTitle({ title: `SynapseTab - ${ws.name || 'Workspace'}` });
 
     const customType = ws.customType || (ws.icon ? 'emoji' : ws.color ? 'color' : 'default');
 
@@ -130,6 +155,7 @@ export async function updateActionIcon(targetWorkspace?: StoredWorkspace): Promi
           '32': 'icons/icon-32.png',
         },
       });
+      lastAppliedSignature = signature;
       return;
     }
 
@@ -146,6 +172,7 @@ export async function updateActionIcon(targetWorkspace?: StoredWorkspace): Promi
         });
       }
     }
+    lastAppliedSignature = signature;
   } catch (err) {
     console.warn('[SynapseTab] Failed to update action icon:', err);
   }

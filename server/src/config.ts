@@ -12,6 +12,24 @@ export interface ServerConfig {
   defaultUserId: string;
   backupInterval: BackupFrequency;
   backupRetentionCopies: number;
+  corsOrigins?: string[];
+}
+
+function parseRetentionCopies(raw?: string): number {
+  const parsed = parseInt(raw || '10', 10);
+  if (Number.isNaN(parsed) || parsed <= 0) {
+    return 10;
+  }
+  return Math.min(100, Math.max(1, parsed));
+}
+
+function parseCorsOrigins(raw?: string): string[] | undefined {
+  if (!raw) return undefined;
+  const origins = raw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+  return origins.length > 0 ? origins : undefined;
 }
 
 export const config: ServerConfig = {
@@ -21,5 +39,6 @@ export const config: ServerConfig = {
   syncSecret: process.env.SYNC_SECRET || 'synapse_dev_secret_123',
   defaultUserId: process.env.USER_ID || 'default',
   backupInterval: (process.env.BACKUP_INTERVAL as BackupFrequency) || 'daily',
-  backupRetentionCopies: parseInt(process.env.BACKUP_RETENTION_COPIES || '10', 10),
+  backupRetentionCopies: parseRetentionCopies(process.env.BACKUP_RETENTION_COPIES),
+  corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
 };

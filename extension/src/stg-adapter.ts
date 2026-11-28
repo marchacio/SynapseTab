@@ -1,4 +1,7 @@
 import { Workspace, TabItem } from './types.js';
+import { sanitizeTabUrl } from './backup-format.js';
+
+export { sanitizeTabUrl };
 
 export interface StgTab {
   id: number;
@@ -101,31 +104,6 @@ const DEFAULT_GROUP_COLORS = [
 ];
 
 /**
- * Sanitizes URLs to ensure compatibility and safety.
- */
-export function sanitizeTabUrl(rawUrl?: string): string {
-  if (!rawUrl || typeof rawUrl !== 'string') return 'about:blank';
-  const trimmed = rawUrl.trim();
-  if (
-    trimmed.toLowerCase().startsWith('javascript:') ||
-    trimmed.toLowerCase().startsWith('data:text/html') ||
-    trimmed.toLowerCase().startsWith('vbscript:')
-  ) {
-    return 'about:blank';
-  }
-  if (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed === 'about:blank' ||
-    trimmed === 'about:newtab' ||
-    trimmed.startsWith('moz-extension://')
-  ) {
-    return trimmed;
-  }
-  return trimmed || 'about:blank';
-}
-
-/**
  * Converts SynapseTab workspaces and pinned tabs to a Drive4ik Simple Tab Groups (STG) 5.3.2 compatible JSON object.
  */
 export function exportToStgFormat(
@@ -151,10 +129,11 @@ export function exportToStgFormat(
 
     const stgTabs: StgTab[] = unpinnedTabs.map((tab) => {
       const tabId = tabIdCounter++;
+      const safeUrl = sanitizeTabUrl(tab.url);
       const stgTab: StgTab = {
         id: tabId,
-        url: tab.url,
-        title: tab.title || tab.url || 'Tab',
+        url: safeUrl,
+        title: tab.title || safeUrl || 'Tab',
       };
       if (tab.favIconUrl) {
         stgTab.favIconUrl = tab.favIconUrl;
@@ -192,10 +171,11 @@ export function exportToStgFormat(
 
   const stgPinnedTabs: StgTab[] = pinnedTabs.map((pt) => {
     const tabId = tabIdCounter++;
+    const safeUrl = sanitizeTabUrl(pt.url);
     const stgTab: StgTab = {
       id: tabId,
-      url: pt.url,
-      title: pt.title || pt.url || 'Pinned Tab',
+      url: safeUrl,
+      title: pt.title || safeUrl || 'Pinned Tab',
     };
     if (pt.favIconUrl) {
       stgTab.favIconUrl = pt.favIconUrl;
@@ -327,7 +307,7 @@ export function importFromStgFormat(rawData: any): StgImportResult {
     return {
       workspaces,
       pinnedTabs,
-      version: parsed.version || '1.5.0',
+      version: parsed.version || '1.6.0',
       groupCount: workspaces.length,
       tabCount: totalTabs,
       pinnedCount: pinnedTabs.length,

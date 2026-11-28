@@ -8,7 +8,6 @@ import {
   BackupConfig,
   BackupListResponse,
   DebugLogEntry,
-  DebugDiagnostics,
   DebugDataResponse,
 } from '../types.js';
 import { importFromStgFormat, StgImportResult } from '../stg-adapter.js';
@@ -20,6 +19,14 @@ import {
 import { getContrastingTextColor } from '../theme/tokens.js';
 import { SynapseApiClient, TestConnectionResult } from '../api.js';
 
+const DEFAULT_ACCENT_COLOR = '#38bdf8';
+const MAX_BACKUP_FILE_BYTES = 15 * 1024 * 1024;
+const DEFAULT_FAVICON_URL =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#85858b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/></svg>'
+  );
+
 let currentWorkspaces: Workspace[] = [];
 let activeWorkspaceId = 'default';
 let currentSettings: SynapseSettings;
@@ -27,24 +34,88 @@ let loadedStgResult: StgImportResult | null = null;
 let loadedSynapseResult: SynapseTabImportResult | null = null;
 let currentImportType: 'synapsetab' | 'stg' | null = null;
 let rawImportedJson: any = null;
+let workspacesDirty = false;
 
 // Modal Editing State
 let editingWorkspace: Workspace | null = null;
 let currentEditType: WorkspaceCustomType = 'emoji';
 let currentEditValue = '🚀';
-let currentEditColor = '#d0bcff';
+let currentEditColor = DEFAULT_ACCENT_COLOR;
+
+interface SvgChildSpec {
+  tag: 'path' | 'polyline' | 'line' | 'circle' | 'rect';
+  attrs: Record<string, string>;
+}
+
+/**
+ * Creates an inline SVG element safely via DOM APIs without innerHTML.
+ */
+function createSvgElement(
+  width: number,
+  height: number,
+  children: SvgChildSpec[],
+  options: { viewBox?: string; strokeWidth?: string; fill?: string; stroke?: string } = {}
+): SVGSVGElement {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(height));
+  svg.setAttribute('viewBox', options.viewBox || '0 0 24 24');
+  svg.setAttribute('fill', options.fill || 'none');
+  svg.setAttribute('stroke', options.stroke || 'currentColor');
+  svg.setAttribute('stroke-width', options.strokeWidth || '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+
+  for (const child of children) {
+    const el = document.createElementNS(svgNS, child.tag);
+    for (const [key, val] of Object.entries(child.attrs)) {
+      el.setAttribute(key, val);
+    }
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
+/**
+ * Validates tab favicon URLs, permitting only http:, https:, or data:image/.
+ */
+function getSafeFaviconUrl(url?: string): string {
+  if (!url) return DEFAULT_FAVICON_URL;
+  const trimmed = url.trim();
+  if (/^(https?:\/\/|data:image\/)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_FAVICON_URL;
+}
+
+/**
+ * Validates and normalizes hex colors before applying inline styles.
+ */
+function getSafeHexColor(color?: string, fallback: string = DEFAULT_ACCENT_COLOR): string {
+  if (!color) return fallback;
+  const trimmed = color.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return fallback;
+}
 
 // DOM Elements - Header & Global
 const statusBadge = document.getElementById('statusBadge') as HTMLElement;
 const statusLabel = document.getElementById('statusLabel') as HTMLElement;
 const pullNowBtn = document.getElementById('pullNowBtn') as HTMLButtonElement | null;
 const pushNowBtn = (document.getElementById('pushNowBtn') || document.getElementById('syncNowBtn')) as HTMLButtonElement;
-const syncNowBtn = pushNowBtn;
 const settingsBtn = document.getElementById('settingsBtn') as HTMLButtonElement;
 const lastSyncedText = document.getElementById('lastSyncedText') as HTMLElement;
 
 // Navigation
-const fullPageNav = document.getElementById('fullPageNav') as HTMLElement;
 const navWorkspaces = document.getElementById('navWorkspaces') as HTMLButtonElement;
 const navBackups = document.getElementById('navBackups') as HTMLButtonElement;
 const navImportExport = document.getElementById('navImportExport') as HTMLButtonElement;
@@ -92,12 +163,7 @@ const pinnedSectionWrapper = document.getElementById('pinnedSectionWrapper') as 
 const pinnedCountBadge = document.getElementById('pinnedCountBadge') as HTMLElement | null;
 const pinnedTabsList = document.getElementById('pinnedTabsList') as HTMLElement | null;
 
-const activeWorkspaceTitle = document.getElementById('activeWorkspaceTitle') as HTMLElement;
-const tabCountBadge = document.getElementById('tabCountBadge') as HTMLElement;
-const tabsList = document.getElementById('tabsList') as HTMLElement;
-
 const addDividerBtn = document.getElementById('addDividerBtn') as HTMLButtonElement | null;
-const archivedSectionWrapper = document.getElementById('archivedSectionWrapper') as HTMLElement | null;
 const archivedHeaderBtn = document.getElementById('archivedHeaderBtn') as HTMLElement | null;
 const toggleArchivedBtn = document.getElementById('toggleArchivedBtn') as HTMLButtonElement | null;
 const archivedChevronIcon = document.getElementById('archivedChevronIcon') as HTMLElement | null;
@@ -149,7 +215,6 @@ const exportSynapseBtn = document.getElementById('exportSynapseBtn') as HTMLButt
 const importSynapseBtn = document.getElementById('importSynapseBtn') as HTMLButtonElement | null;
 const exportStgBtn = document.getElementById('exportStgBtn') as HTMLButtonElement;
 const importStgBtn = document.getElementById('importStgBtn') as HTMLButtonElement | null;
-const exportBadge = document.getElementById('exportBadge') as HTMLElement | null;
 const stgFileInput = document.getElementById('stgFileInput') as HTMLInputElement;
 const stgDropZone = document.getElementById('stgDropZone') as HTMLElement;
 const dropZoneText = document.getElementById('dropZoneText') as HTMLElement;
@@ -174,6 +239,23 @@ const restoreLoadingDetail = document.getElementById('restoreLoadingDetail') as 
 const restoreCompletedActions = document.getElementById('restoreCompletedActions') as HTMLElement;
 const restoreDoneBtn = document.getElementById('restoreDoneBtn') as HTMLButtonElement;
 
+function syncManifestVersion(): void {
+  let version = '1.6.0';
+  try {
+    const manifest = browser.runtime.getManifest();
+    if (manifest?.version) {
+      version = manifest.version;
+    }
+  } catch {
+    // Fallback when running outside extension context
+  }
+  document.querySelectorAll('.version-tag').forEach((el) => {
+    el.textContent = version;
+  });
+  if (infoVersionBadge) infoVersionBadge.textContent = `v${version}`;
+  if (infoExtensionVersion) infoExtensionVersion.textContent = version;
+}
+
 function showRestoreLoadingScreen(title: string, status: string, detail?: string): void {
   restoreLoadingTitle.textContent = title;
   restoreLoadingStatus.textContent = status;
@@ -181,16 +263,14 @@ function showRestoreLoadingScreen(title: string, status: string, detail?: string
     restoreLoadingDetail.textContent = detail;
   }
   restoreIconCenter.className = 'restore-icon-center';
-  restoreIconCenter.style.background = '';
-  restoreIconCenter.innerHTML = `
-    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-      <polyline points="7 10 12 15 17 10"></polyline>
-      <line x1="12" y1="15" x2="12" y2="3"></line>
-    </svg>`;
+  restoreIconCenter.replaceChildren(
+    createSvgElement(24, 24, [
+      { tag: 'path', attrs: { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' } },
+      { tag: 'polyline', attrs: { points: '7 10 12 15 17 10' } },
+      { tag: 'line', attrs: { x1: '12', y1: '15', x2: '12', y2: '3' } },
+    ])
+  );
   restoreProgressBar.className = 'restore-progress-bar indeterminate';
-  restoreProgressBar.style.background = '';
-  restoreProgressBar.style.width = '';
   restoreCompletedActions.classList.add('hidden');
   restoreLoadingOverlay.classList.remove('hidden');
 }
@@ -202,10 +282,14 @@ function completeRestoreLoadingScreen(title: string, status: string, detail?: st
     restoreLoadingDetail.textContent = detail;
   }
   restoreIconCenter.className = 'restore-icon-center success';
-  restoreIconCenter.innerHTML = `
-    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#7bd88f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="20 6 9 17 4 12"></polyline>
-    </svg>`;
+  restoreIconCenter.replaceChildren(
+    createSvgElement(
+      24,
+      24,
+      [{ tag: 'polyline', attrs: { points: '20 6 9 17 4 12' } }],
+      { stroke: '#4cc38a', strokeWidth: '2' }
+    )
+  );
   restoreProgressBar.className = 'restore-progress-bar success';
   restoreCompletedActions.classList.remove('hidden');
   restoreDoneBtn.textContent = 'Go to Workspaces';
@@ -220,7 +304,7 @@ function completeRestoreLoadingScreen(title: string, status: string, detail?: st
 
   restoreDoneBtn.onclick = handleDone;
 
-  // Automatically transition after 2 seconds if user does not click
+  // Automatically transition after 2.2 seconds if user does not click
   setTimeout(() => {
     if (!restoreLoadingOverlay.classList.contains('hidden')) {
       handleDone();
@@ -231,18 +315,21 @@ function completeRestoreLoadingScreen(title: string, status: string, detail?: st
 function failRestoreLoadingScreen(title: string, errorMsg: string): void {
   restoreLoadingTitle.textContent = title;
   restoreLoadingStatus.textContent = errorMsg;
-  restoreLoadingDetail.textContent = 'Please check your connection and debug logs for details.';
-  restoreIconCenter.className = 'restore-icon-center';
-  restoreIconCenter.style.background = 'rgba(255, 180, 171, 0.2)';
-  restoreIconCenter.innerHTML = `
-    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ffb4ab" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="10"></circle>
-      <line x1="15" y1="9" x2="9" y2="15"></line>
-      <line x1="9" y1="9" x2="15" y2="15"></line>
-    </svg>`;
-  restoreProgressBar.className = 'restore-progress-bar';
-  restoreProgressBar.style.background = '#ffb4ab';
-  restoreProgressBar.style.width = '100%';
+  restoreLoadingDetail.textContent = 'Check connection and debug logs for details';
+  restoreIconCenter.className = 'restore-icon-center error';
+  restoreIconCenter.replaceChildren(
+    createSvgElement(
+      24,
+      24,
+      [
+        { tag: 'circle', attrs: { cx: '12', cy: '12', r: '10' } },
+        { tag: 'line', attrs: { x1: '15', y1: '9', x2: '9', y2: '15' } },
+        { tag: 'line', attrs: { x1: '9', y1: '9', x2: '15', y2: '15' } },
+      ],
+      { stroke: '#e5484d', strokeWidth: '2' }
+    )
+  );
+  restoreProgressBar.className = 'restore-progress-bar error';
   restoreCompletedActions.classList.remove('hidden');
   restoreDoneBtn.textContent = 'Dismiss';
   restoreDoneBtn.onclick = () => {
@@ -253,8 +340,8 @@ function failRestoreLoadingScreen(title: string, errorMsg: string): void {
 async function executeRestoreWithLoadingScreen(backupId: string, label: string): Promise<void> {
   showRestoreLoadingScreen(
     'Restoring Workspaces & Tabs',
-    `Applying ${label}...`,
-    'Materializing tabs in suspended state to ensure zero RAM exhaustion. SynapseTab will remain in foreground.'
+    `Applying ${label}`,
+    'Materializing tabs in suspended state to preserve memory'
   );
 
   try {
@@ -267,16 +354,15 @@ async function executeRestoreWithLoadingScreen(backupId: string, label: string):
     }
     await refreshState();
     completeRestoreLoadingScreen(
-      'Backup Restored Successfully!',
-      'All workspaces and tabs are now synchronized.',
-      'Tabs have been restored in suspended state and are ready to use.',
+      'Backup restored',
+      'All workspaces and tabs are synchronized',
+      'Tabs restored in suspended state',
       async () => {
         await switchSection('workspaces');
-        await refreshState();
       }
     );
   } catch (err: any) {
-    failRestoreLoadingScreen('Restore Failed', err.message || 'An error occurred during restore.');
+    failRestoreLoadingScreen('Restore failed', err.message || 'An error occurred during restore');
   }
 }
 
@@ -287,8 +373,8 @@ async function executeStgImportWithLoadingScreen(
 ): Promise<void> {
   showRestoreLoadingScreen(
     'Importing Workspaces & Tabs',
-    `Restoring ${info.groupCount} workspaces and ${info.tabCount + info.pinnedCount} tabs (${mode} mode)...`,
-    'Materializing tabs in suspended state. SynapseTab will remain in foreground.'
+    `Restoring ${info.groupCount} workspaces and ${info.tabCount + info.pinnedCount} tabs (${mode} mode)`,
+    'Materializing tabs in suspended state to preserve memory'
   );
 
   try {
@@ -302,16 +388,15 @@ async function executeStgImportWithLoadingScreen(
     }
     await refreshState();
     completeRestoreLoadingScreen(
-      'Import Completed Successfully!',
-      `Restored ${res.workspacesCount} workspaces and ${res.tabsCount + res.pinnedCount} tabs.`,
-      'Clean state has been synchronized and persisted.',
+      'Import completed',
+      `Restored ${res.workspacesCount} workspaces and ${res.tabsCount + res.pinnedCount} tabs`,
+      'State synchronized and persisted',
       async () => {
         await switchSection('workspaces');
-        await refreshState();
       }
     );
   } catch (err: any) {
-    failRestoreLoadingScreen('Import Failed', err.message || 'Failed to import backup.');
+    failRestoreLoadingScreen('Import failed', err.message || 'Failed to import backup');
   }
 }
 
@@ -322,8 +407,8 @@ async function executeSynapseImportWithLoadingScreen(
 ): Promise<void> {
   showRestoreLoadingScreen(
     'Importing SynapseTab Backup',
-    `Restoring ${info.workspaceCount} workspaces and ${info.tabCount + info.pinnedCount} tabs (${mode} mode)...`,
-    'Materializing tabs in suspended state with full fidelity. SynapseTab will remain in foreground.'
+    `Restoring ${info.workspaceCount} workspaces and ${info.tabCount + info.pinnedCount} tabs (${mode} mode)`,
+    'Materializing tabs in suspended state with full fidelity'
   );
 
   try {
@@ -337,16 +422,15 @@ async function executeSynapseImportWithLoadingScreen(
     }
     await refreshState();
     completeRestoreLoadingScreen(
-      'Import Completed Successfully!',
-      `Restored ${res.workspacesCount} workspaces (${res.dividerCount || 0} dividers, ${res.archivedCount || 0} archived) and ${res.tabsCount + res.pinnedCount} tabs.`,
-      'State synchronized and persisted with full fidelity.',
+      'Import completed',
+      `Restored ${res.workspacesCount} workspaces (${res.dividerCount || 0} dividers, ${res.archivedCount || 0} archived) and ${res.tabsCount + res.pinnedCount} tabs`,
+      'State synchronized and persisted',
       async () => {
         await switchSection('workspaces');
-        await refreshState();
       }
     );
   } catch (err: any) {
-    failRestoreLoadingScreen('Import Failed', err.message || 'Failed to import backup.');
+    failRestoreLoadingScreen('Import failed', err.message || 'Failed to import backup');
   }
 }
 
@@ -397,7 +481,7 @@ function renderSyncStatus(status: SyncStatus): void {
       statusLabel.textContent = 'Pending';
       break;
     case 'syncing':
-      statusLabel.textContent = 'Syncing...';
+      statusLabel.textContent = 'Syncing';
       break;
     case 'error':
       statusLabel.textContent = 'Sync Error';
@@ -463,6 +547,7 @@ async function switchSection(section: NavSection): Promise<void> {
     case 'workspaces':
       workspacesSection.classList.remove('hidden');
       navWorkspaces?.classList.add('active');
+      workspacesDirty = false;
       await refreshState();
       break;
     case 'backups':
@@ -499,7 +584,6 @@ async function switchSection(section: NavSection): Promise<void> {
       destroySection?.classList.remove('hidden');
       navDestroy?.classList.add('active');
       initDestroySection();
-      break;
       break;
   }
 }
@@ -538,7 +622,7 @@ async function loadAndDisplayCustomization(): Promise<void> {
   }
   updatePresetChipsState(delay);
   if (customizationFeedbackMsg) {
-    customizationFeedbackMsg.className = 'import-feedback hidden';
+    customizationFeedbackMsg.className = 'import-feedback feedback-mt hidden';
   }
 }
 
@@ -558,18 +642,11 @@ function updatePresetChipsState(currentDelay: number): void {
  * Loads information about the extension runtime and manifest.
  */
 async function loadAndDisplayInformation(): Promise<void> {
-  try {
-    const manifest = browser.runtime.getManifest();
-    const version = manifest.version || '1.5.0';
-    if (infoVersionBadge) infoVersionBadge.textContent = `v${version}`;
-    if (infoExtensionVersion) infoExtensionVersion.textContent = version;
-    if (infoPlatformEngine) {
-      infoPlatformEngine.textContent = navigator.userAgent.includes('Firefox')
-        ? 'Mozilla Firefox'
-        : 'Gecko / WebExtension';
-    }
-  } catch {
-    // Keep defaults
+  syncManifestVersion();
+  if (infoPlatformEngine) {
+    infoPlatformEngine.textContent = navigator.userAgent.includes('Firefox')
+      ? 'Mozilla Firefox'
+      : 'Gecko / WebExtension';
   }
 }
 
@@ -584,7 +661,7 @@ function initDestroySection(): void {
     executeDestroyBtn.disabled = true;
   }
   if (destroyFeedbackMsg) {
-    destroyFeedbackMsg.className = 'import-feedback hidden';
+    destroyFeedbackMsg.className = 'import-feedback feedback-mt hidden';
   }
 }
 
@@ -614,26 +691,33 @@ async function refreshState(): Promise<void> {
     wsMap.set(ws.id, []);
   }
 
-  for (const tab of tabs) {
-    if (tab.id === undefined) continue;
-    let wsId = activeWorkspaceId;
-    try {
-      const storedWs = await browser.sessions.getTabValue(tab.id, 'workspace_id');
-      if (typeof storedWs === 'string') {
-        wsId = storedWs;
+  // Resolve tab workspace assignments in parallel
+  const tabWorkspaceEntries = await Promise.all(
+    tabs.map(async (tab) => {
+      if (tab.id === undefined) {
+        return { tab, wsId: activeWorkspaceId };
       }
-    } catch {
-      // Ignored
-    }
+      let wsId = activeWorkspaceId;
+      try {
+        const storedWs = await browser.sessions.getTabValue(tab.id, 'workspace_id');
+        if (typeof storedWs === 'string') {
+          wsId = storedWs;
+        }
+      } catch {
+        // Ignored
+      }
+      return { tab, wsId };
+    })
+  );
 
-    if (!tab.pinned) {
-      const list = wsMap.get(wsId);
-      if (list) {
-        list.push(tab);
-      } else {
-        const defaultList = wsMap.get(storedWorkspaces[0]?.id || 'default');
-        defaultList?.push(tab);
-      }
+  for (const { tab, wsId } of tabWorkspaceEntries) {
+    if (tab.id === undefined || tab.pinned) continue;
+    const list = wsMap.get(wsId);
+    if (list) {
+      list.push(tab);
+    } else {
+      const defaultList = wsMap.get(storedWorkspaces[0]?.id || 'default');
+      defaultList?.push(tab);
     }
   }
 
@@ -670,9 +754,9 @@ function renderPinnedTabs(pinnedTabs: browser.tabs.Tab[]): void {
   if (!pinnedTabsList || !pinnedSectionWrapper || !pinnedCountBadge) {
     return;
   }
-  pinnedTabsList.replaceChildren();
 
   if (pinnedTabs.length === 0) {
+    pinnedTabsList.replaceChildren();
     pinnedSectionWrapper.classList.add('hidden');
     return;
   }
@@ -680,6 +764,7 @@ function renderPinnedTabs(pinnedTabs: browser.tabs.Tab[]): void {
   pinnedSectionWrapper.classList.remove('hidden');
   pinnedCountBadge.textContent = `${pinnedTabs.length} pinned`;
 
+  const fragment = document.createDocumentFragment();
   for (const tab of pinnedTabs) {
     const row = document.createElement('div');
     row.className = 'tab-row';
@@ -689,9 +774,9 @@ function renderPinnedTabs(pinnedTabs: browser.tabs.Tab[]): void {
 
     const img = document.createElement('img');
     img.className = 'tab-favicon';
-    img.src = tab.favIconUrl || 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="%2394a3b8" stroke-width="2"><circle cx="12" cy="12" r="10"></circle></svg>';
+    img.src = getSafeFaviconUrl(tab.favIconUrl);
     img.onerror = () => {
-      img.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="%2394a3b8" stroke-width="2"><circle cx="12" cy="12" r="10"></circle></svg>';
+      img.src = DEFAULT_FAVICON_URL;
     };
 
     const title = document.createElement('span');
@@ -716,7 +801,12 @@ function renderPinnedTabs(pinnedTabs: browser.tabs.Tab[]): void {
     const unpinBtn = document.createElement('button');
     unpinBtn.className = 'tab-pin-btn pinned';
     unpinBtn.title = 'Unpin tab';
-    unpinBtn.innerHTML = '📌';
+    unpinBtn.replaceChildren(
+      createSvgElement(16, 16, [
+        { tag: 'line', attrs: { x1: '12', y1: '17', x2: '12', y2: '22' } },
+        { tag: 'path', attrs: { d: 'M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z' } },
+      ])
+    );
     unpinBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (tab.id !== undefined) {
@@ -731,40 +821,49 @@ function renderPinnedTabs(pinnedTabs: browser.tabs.Tab[]): void {
     actions.appendChild(unpinBtn);
     row.appendChild(info);
     row.appendChild(actions);
-    pinnedTabsList.appendChild(row);
+    fragment.appendChild(row);
   }
+
+  pinnedTabsList.replaceChildren(fragment);
+}
+
+function createFolderIconSvg(): SVGSVGElement {
+  return createSvgElement(16, 16, [
+    { tag: 'path', attrs: { d: 'M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z' } },
+  ]);
 }
 
 /**
- * Generates an M3 badge element for a workspace based on its customization settings.
+ * Generates a badge element for a workspace based on its customization settings.
  */
 function createWorkspaceBadge(ws: Workspace): HTMLElement {
   const badge = document.createElement('span');
   const customType = ws.customType || (ws.icon ? 'emoji' : ws.color ? 'color' : 'default');
-  const color = ws.color || '#d0bcff';
+  const safeColor = getSafeHexColor(ws.color, DEFAULT_ACCENT_COLOR);
+  const safeOptionalColor = ws.color ? getSafeHexColor(ws.color, '') : '';
 
   if (customType === 'emoji') {
     badge.className = 'ws-badge ws-badge-emoji';
     badge.textContent = ws.customValue || ws.icon || '🚀';
-    if (ws.color) {
-      badge.style.backgroundColor = `${color}25`;
-      badge.style.border = `1px solid ${color}60`;
+    if (safeOptionalColor) {
+      badge.style.backgroundColor = `${safeOptionalColor}25`;
+      badge.style.border = `1px solid ${safeOptionalColor}60`;
     }
   } else if (customType === 'text') {
     badge.className = 'ws-badge ws-badge-text';
     const tag = (ws.customValue || ws.name.slice(0, 3) || 'WS').slice(0, 3).toUpperCase();
     badge.textContent = tag;
-    badge.style.backgroundColor = color;
-    badge.style.color = getContrastingTextColor(color);
+    badge.style.backgroundColor = safeColor;
+    badge.style.color = getContrastingTextColor(safeColor);
   } else if (customType === 'color') {
     badge.className = 'ws-badge ws-badge-color';
-    badge.style.backgroundColor = color;
+    badge.style.backgroundColor = safeColor;
   } else {
     badge.className = 'ws-badge ws-badge-default';
-    badge.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"></path></svg>`;
-    if (ws.color) {
-      badge.style.color = color;
-      badge.style.border = `1px solid ${color}50`;
+    badge.replaceChildren(createFolderIconSvg());
+    if (safeOptionalColor) {
+      badge.style.color = safeOptionalColor;
+      badge.style.border = `1px solid ${safeOptionalColor}50`;
     }
   }
   return badge;
@@ -779,36 +878,35 @@ function updateModalPreview(): void {
 
   // Reset preview badge element
   wsPreviewBadge.className = 'ws-badge';
-  wsPreviewBadge.textContent = '';
-  wsPreviewBadge.innerHTML = '';
+  wsPreviewBadge.replaceChildren();
   wsPreviewBadge.style.backgroundColor = '';
   wsPreviewBadge.style.border = '';
   wsPreviewBadge.style.color = '';
 
-  const color = currentEditColor || '#d0bcff';
+  const safeColor = getSafeHexColor(currentEditColor, DEFAULT_ACCENT_COLOR);
 
   if (currentEditType === 'emoji') {
     wsPreviewBadge.classList.add('ws-badge-emoji');
     wsPreviewBadge.textContent = wsEmojiInput.value.trim() || currentEditValue || '🚀';
-    if (currentEditColor) {
-      wsPreviewBadge.style.backgroundColor = `${color}25`;
-      wsPreviewBadge.style.border = `1px solid ${color}60`;
+    if (safeColor) {
+      wsPreviewBadge.style.backgroundColor = `${safeColor}25`;
+      wsPreviewBadge.style.border = `1px solid ${safeColor}60`;
     }
   } else if (currentEditType === 'text') {
     wsPreviewBadge.classList.add('ws-badge-text');
     const tag = (wsTagInput.value.trim().slice(0, 3) || name.slice(0, 3) || 'TAG').toUpperCase();
     wsPreviewBadge.textContent = tag;
-    wsPreviewBadge.style.backgroundColor = color;
-    wsPreviewBadge.style.color = getContrastingTextColor(color);
+    wsPreviewBadge.style.backgroundColor = safeColor;
+    wsPreviewBadge.style.color = getContrastingTextColor(safeColor);
   } else if (currentEditType === 'color') {
     wsPreviewBadge.classList.add('ws-badge-color');
-    wsPreviewBadge.style.backgroundColor = color;
+    wsPreviewBadge.style.backgroundColor = safeColor;
   } else {
     wsPreviewBadge.classList.add('ws-badge-default');
-    wsPreviewBadge.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"></path></svg>`;
-    if (currentEditColor) {
-      wsPreviewBadge.style.color = color;
-      wsPreviewBadge.style.border = `1px solid ${color}50`;
+    wsPreviewBadge.replaceChildren(createFolderIconSvg());
+    if (safeColor) {
+      wsPreviewBadge.style.color = safeColor;
+      wsPreviewBadge.style.border = `1px solid ${safeColor}50`;
     }
   }
 }
@@ -847,8 +945,7 @@ function setModalCustomType(type: WorkspaceCustomType): void {
     currentEditValue = wsTagInput.value;
   }
 
-  // The color selector is always shown after other fields for customization options
-  // (emoji, 3-char tag, and color only) so color remains editable across styles.
+  // Color selector remains editable across emoji, 3-char tag, and color-only options
   if (type === 'default') {
     wsColorSection.classList.add('hidden');
   } else {
@@ -866,7 +963,7 @@ function openWorkspaceEditModal(ws: Workspace, allWorkspaces: Workspace[]): void
   wsDeleteConfirmBox.classList.add('hidden');
 
   wsEditNameInput.value = ws.name;
-  currentEditColor = ws.color || '#d0bcff';
+  currentEditColor = getSafeHexColor(ws.color, DEFAULT_ACCENT_COLOR);
 
   // Highlight active color swatch
   const swatches = wsColorPalette.querySelectorAll('.color-swatch');
@@ -906,11 +1003,9 @@ function openWorkspaceEditModal(ws: Workspace, allWorkspaces: Workspace[]): void
   if (activeWsCount <= 1 && !ws.isArchived) {
     promptDeleteWsBtn.disabled = true;
     promptDeleteWsBtn.title = 'Cannot delete the only remaining active workspace';
-    promptDeleteWsBtn.style.opacity = '0.35';
   } else {
     promptDeleteWsBtn.disabled = false;
     promptDeleteWsBtn.title = 'Delete workspace';
-    promptDeleteWsBtn.style.opacity = '1';
   }
 
   // Setup archive button
@@ -919,17 +1014,14 @@ function openWorkspaceEditModal(ws: Workspace, allWorkspaces: Workspace[]): void
       promptArchiveWsText.textContent = 'Restore / Unarchive';
       promptArchiveWsBtn.title = 'Restore this workspace to active list';
       promptArchiveWsBtn.disabled = false;
-      promptArchiveWsBtn.style.opacity = '1';
     } else {
       promptArchiveWsText.textContent = 'Archive';
-      promptArchiveWsBtn.title = 'Archive workspace (hide from active list)';
+      promptArchiveWsBtn.title = 'Archive workspace';
       if (activeWsCount <= 1) {
         promptArchiveWsBtn.disabled = true;
         promptArchiveWsBtn.title = 'Cannot archive the only remaining active workspace';
-        promptArchiveWsBtn.style.opacity = '0.35';
       } else {
         promptArchiveWsBtn.disabled = false;
-        promptArchiveWsBtn.style.opacity = '1';
       }
     }
   }
@@ -950,14 +1042,21 @@ function createDragHandle(): HTMLElement {
   const handle = document.createElement('div');
   handle.className = 'drag-handle';
   handle.title = 'Drag to reorder';
-  handle.innerHTML = `<svg width="12" height="14" viewBox="0 0 24 24" fill="currentColor">
-    <circle cx="8" cy="5" r="2"/>
-    <circle cx="16" cy="5" r="2"/>
-    <circle cx="8" cy="12" r="2"/>
-    <circle cx="16" cy="12" r="2"/>
-    <circle cx="8" cy="19" r="2"/>
-    <circle cx="16" cy="19" r="2"/>
-  </svg>`;
+  handle.replaceChildren(
+    createSvgElement(
+      12,
+      16,
+      [
+        { tag: 'circle', attrs: { cx: '8', cy: '5', r: '1.5' } },
+        { tag: 'circle', attrs: { cx: '16', cy: '5', r: '1.5' } },
+        { tag: 'circle', attrs: { cx: '8', cy: '12', r: '1.5' } },
+        { tag: 'circle', attrs: { cx: '16', cy: '12', r: '1.5' } },
+        { tag: 'circle', attrs: { cx: '8', cy: '19', r: '1.5' } },
+        { tag: 'circle', attrs: { cx: '16', cy: '19', r: '1.5' } },
+      ],
+      { fill: 'currentColor', stroke: 'none' }
+    )
+  );
   return handle;
 }
 
@@ -1034,10 +1133,14 @@ function setupDragAndDrop(
     const archivedIds = allWorkspaces.filter((w) => w.isArchived).map((w) => w.id);
     const finalOrderedIds = [...currentVisibleIds, ...archivedIds];
 
-    await browser.runtime.sendMessage({
+    const res = await browser.runtime.sendMessage({
       type: 'REORDER_WORKSPACES',
       orderedIds: finalOrderedIds,
     });
+    if (res?.error) {
+      console.error('[Popup] Failed to reorder workspaces:', res.error);
+      return;
+    }
     await refreshState();
   });
 }
@@ -1046,8 +1149,6 @@ function setupDragAndDrop(
  * Renders the workspaces list with visual customization badges, drag-and-drop handles, dividers, and edit/archive actions.
  */
 function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
-  workspacesList.replaceChildren();
-
   const isTabMode = document.body.classList.contains('tab-mode');
   const activeAndDividers = workspaces.filter((w) => !w.isArchived);
   const archived = workspaces.filter((w) => w.isArchived);
@@ -1056,6 +1157,8 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
   if (isTabMode && archivedCountBadge) {
     archivedCountBadge.textContent = String(archived.length);
   }
+
+  const listFragment = document.createDocumentFragment();
 
   for (const ws of activeAndDividers) {
     if (ws.isDivider) {
@@ -1091,14 +1194,20 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
         const saveDividerName = async () => {
           const currentVal = input.value.trim().toUpperCase();
           if (currentVal === originalValue) return;
+          const prevValue = originalValue;
           originalValue = currentVal;
           input.value = currentVal;
           ws.name = currentVal;
-          await browser.runtime.sendMessage({
+          const res = await browser.runtime.sendMessage({
             type: 'UPDATE_WORKSPACE',
             workspaceId: ws.id,
             name: currentVal,
           });
+          if (res?.error) {
+            originalValue = prevValue;
+            input.value = prevValue;
+            console.error('[Popup] Failed to update divider:', res.error);
+          }
         };
 
         input.addEventListener('change', () => {
@@ -1134,16 +1243,20 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
         delBtn.textContent = '×';
         delBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          await browser.runtime.sendMessage({
+          const res = await browser.runtime.sendMessage({
             type: 'DELETE_WORKSPACE',
             workspaceId: ws.id,
           });
+          if (res?.error) {
+            alert(res.error);
+            return;
+          }
           await refreshState();
         });
         divItem.appendChild(delBtn);
 
         setupDragAndDrop(divItem, ws.id, activeAndDividers, workspaces);
-        workspacesList.appendChild(divItem);
+        listFragment.appendChild(divItem);
       } else {
         // Popup Mode: Visual separator (with optional uppercase custom name on left)
         const isCustomized = Boolean(ws.name && ws.name.trim() !== '' && ws.name.trim() !== 'Divider');
@@ -1166,7 +1279,7 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
           separator.className = 'workspace-divider-separator';
         }
 
-        workspacesList.appendChild(separator);
+        listFragment.appendChild(separator);
       }
       continue;
     }
@@ -1175,7 +1288,6 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
     const item = document.createElement('div');
     item.className = `workspace-item ${ws.id === activeId ? 'active' : ''}`;
 
-    // Left group: contains drag handle (if tab mode) + workspace badge, name, tab count
     const leftGroup = document.createElement('div');
     leftGroup.className = 'workspace-left';
 
@@ -1187,29 +1299,24 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
     const info = document.createElement('div');
     info.className = 'workspace-info';
 
-    // 1. Workspace custom badge
     const badge = createWorkspaceBadge(ws);
     info.appendChild(badge);
 
-    // 2. Workspace name
     const name = document.createElement('span');
     name.className = 'ws-name';
     name.textContent = ws.name;
     info.appendChild(name);
 
-    // 3. Tabs count badge
     const count = document.createElement('span');
     count.className = 'ws-tabs-count';
     const tabCount = ws.tabs ? ws.tabs.length : 0;
-    count.textContent = `(${tabCount})`;
+    count.textContent = String(tabCount);
+    count.title = `${tabCount} tab${tabCount === 1 ? '' : 's'}`;
     info.appendChild(count);
 
     leftGroup.appendChild(info);
     item.appendChild(leftGroup);
 
-    // Click on item:
-    // In Tab Mode (Customization Page): tapping opens workspace settings modal!
-    // In Popup Mode: tapping switches workspace!
     item.addEventListener('click', async (e) => {
       const target = e.target as HTMLElement;
       if (
@@ -1232,14 +1339,18 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
       }
     });
 
-    // Actions (edit button only)
     const actions = document.createElement('div');
     actions.className = 'ws-actions';
 
     const editBtn = document.createElement('button');
     editBtn.className = 'ws-edit-btn';
     editBtn.title = `Configure workspace "${ws.name}"`;
-    editBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>`;
+    editBtn.replaceChildren(
+      createSvgElement(16, 16, [
+        { tag: 'path', attrs: { d: 'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7' } },
+        { tag: 'path', attrs: { d: 'M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z' } },
+      ])
+    );
     editBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       openWorkspaceEditModal(ws, workspaces);
@@ -1251,26 +1362,27 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
     if (isTabMode) {
       setupDragAndDrop(item, ws.id, activeAndDividers, workspaces);
     }
-    workspacesList.appendChild(item);
+    listFragment.appendChild(item);
   }
+
+  workspacesList.replaceChildren(listFragment);
 
   // Render Archived Workspaces List (ONLY in Tab Mode)
   if (isTabMode && archivedWorkspacesList) {
-    archivedWorkspacesList.replaceChildren();
+    const archivedFragment = document.createDocumentFragment();
 
     if (archived.length === 0) {
       const emptyMsg = document.createElement('div');
       emptyMsg.className = 'archived-empty-msg';
-      emptyMsg.textContent = 'No archived workspaces.';
-      archivedWorkspacesList.appendChild(emptyMsg);
+      emptyMsg.textContent = 'No archived workspaces';
+      archivedFragment.appendChild(emptyMsg);
     } else {
       for (const aws of archived) {
         const row = document.createElement('div');
         row.className = 'archived-workspace-item';
 
         const rowInfo = document.createElement('div');
-        rowInfo.className = 'workspace-info';
-        rowInfo.style.cursor = 'pointer';
+        rowInfo.className = 'workspace-info workspace-info-clickable';
 
         const badge = createWorkspaceBadge(aws);
         rowInfo.appendChild(badge);
@@ -1283,7 +1395,8 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
         const count = document.createElement('span');
         count.className = 'ws-tabs-count';
         const tabCount = aws.tabs ? aws.tabs.length : 0;
-        count.textContent = `(${tabCount} tabs)`;
+        count.textContent = String(tabCount);
+        count.title = `${tabCount} tab${tabCount === 1 ? '' : 's'}`;
         rowInfo.appendChild(count);
 
         rowInfo.addEventListener('click', () => {
@@ -1295,23 +1408,26 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
         const actions = document.createElement('div');
         actions.className = 'archived-actions';
 
-        // Restore button
         const restoreBtn = document.createElement('button');
         restoreBtn.className = 'btn btn-xs btn-secondary';
         restoreBtn.textContent = 'Restore';
         restoreBtn.title = 'Restore workspace to active list';
         restoreBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          await browser.runtime.sendMessage({
-            type: 'ARCHIVE_WORKSPACE',
-            workspaceId: aws.id,
-            archive: false,
-          });
-          await refreshState();
+          try {
+            const res = await browser.runtime.sendMessage({
+              type: 'ARCHIVE_WORKSPACE',
+              workspaceId: aws.id,
+              archive: false,
+            });
+            if (res?.error) throw new Error(res.error);
+            await refreshState();
+          } catch (err: any) {
+            alert(err.message || 'Failed to restore workspace');
+          }
         });
         actions.appendChild(restoreBtn);
 
-        // Delete button
         const delBtn = document.createElement('button');
         delBtn.className = 'btn btn-xs btn-ghost btn-danger';
         delBtn.textContent = 'Delete';
@@ -1319,19 +1435,26 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
         delBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           if (confirm(`Permanently delete archived workspace "${aws.name}"?`)) {
-            await browser.runtime.sendMessage({
-              type: 'DELETE_WORKSPACE',
-              workspaceId: aws.id,
-            });
-            await refreshState();
+            try {
+              const res = await browser.runtime.sendMessage({
+                type: 'DELETE_WORKSPACE',
+                workspaceId: aws.id,
+              });
+              if (res?.error) throw new Error(res.error);
+              await refreshState();
+            } catch (err: any) {
+              alert(err.message || 'Failed to delete workspace');
+            }
           }
         });
         actions.appendChild(delBtn);
 
         row.appendChild(actions);
-        archivedWorkspacesList.appendChild(row);
+        archivedFragment.appendChild(row);
       }
     }
+
+    archivedWorkspacesList.replaceChildren(archivedFragment);
   }
 }
 
@@ -1339,16 +1462,17 @@ function renderWorkspacesList(workspaces: Workspace[], activeId: string): void {
  * Loads backups from server and renders list & policy values.
  */
 async function loadAndRenderBackups(): Promise<void> {
-  backupsList.replaceChildren();
   const loading = document.createElement('div');
-  loading.style.padding = '12px';
-  loading.style.textAlign = 'center';
-  loading.style.color = 'var(--text-muted)';
-  loading.textContent = 'Loading backups from server...';
-  backupsList.appendChild(loading);
+  loading.className = 'list-status-msg';
+  loading.textContent = 'Loading backups from server';
+  backupsList.replaceChildren(loading);
 
   try {
-    const res: BackupListResponse = await browser.runtime.sendMessage({ type: 'LIST_BACKUPS' });
+    const res: BackupListResponse & { error?: string } = await browser.runtime.sendMessage({ type: 'LIST_BACKUPS' });
+    if (!res || res.error) {
+      throw new Error(res?.error || 'Failed to load backups');
+    }
+
     const backups: BackupMetadata[] = res.backups || [];
     const config: BackupConfig = res.config || { interval: 'hourly', retentionCopies: 10 };
 
@@ -1356,18 +1480,15 @@ async function loadAndRenderBackups(): Promise<void> {
     backupRetentionInput.value = String(config.retentionCopies);
     backupsCountBadge.textContent = `${backups.length} cop${backups.length === 1 ? 'y' : 'ies'}`;
 
-    backupsList.replaceChildren();
-
     if (backups.length === 0) {
       const emptyMsg = document.createElement('div');
-      emptyMsg.style.padding = '14px';
-      emptyMsg.style.textAlign = 'center';
-      emptyMsg.style.color = 'var(--text-muted)';
-      emptyMsg.textContent = 'No server backups found. Click "+ Backup Now" to create one.';
-      backupsList.appendChild(emptyMsg);
+      emptyMsg.className = 'list-status-msg';
+      emptyMsg.textContent = 'No server backups found. Click "+ Backup Now" to create one';
+      backupsList.replaceChildren(emptyMsg);
       return;
     }
 
+    const fragment = document.createDocumentFragment();
     for (const bk of backups) {
       const card = document.createElement('div');
       card.className = 'backup-card';
@@ -1403,7 +1524,6 @@ async function loadAndRenderBackups(): Promise<void> {
       const actions = document.createElement('div');
       actions.className = 'backup-actions';
 
-      // Explore button
       const exploreBtn = document.createElement('button');
       exploreBtn.className = 'btn btn-sm btn-ghost';
       exploreBtn.textContent = 'Explore';
@@ -1412,7 +1532,6 @@ async function loadAndRenderBackups(): Promise<void> {
         exploreBackup(bk.id);
       });
 
-      // Restore button
       const restoreBtn = document.createElement('button');
       restoreBtn.className = 'btn btn-sm btn-primary';
       restoreBtn.textContent = 'Restore';
@@ -1421,7 +1540,6 @@ async function loadAndRenderBackups(): Promise<void> {
         const formatted = date.toLocaleString();
         if (confirm(`Restore snapshot from ${formatted}? Current tabs will synchronize with this backup.`)) {
           if (!document.body.classList.contains('tab-mode')) {
-            // Open full-page tab to stay in foreground and show the restore loading screen
             await browser.tabs.create({
               url: browser.runtime.getURL(`popup/index.html?mode=tab&section=backups&restoreBackupId=${encodeURIComponent(bk.id)}`),
               active: true,
@@ -1434,19 +1552,19 @@ async function loadAndRenderBackups(): Promise<void> {
         }
       });
 
-      // Delete button
       const deleteBtn = document.createElement('button');
       deleteBtn.className = 'btn btn-sm btn-ghost btn-danger';
-      deleteBtn.innerHTML = '&times;';
+      deleteBtn.textContent = '×';
       deleteBtn.title = 'Delete backup from server';
       deleteBtn.addEventListener('click', async () => {
         const formatted = date.toLocaleString();
         if (confirm(`Delete server backup from ${formatted}?`)) {
           try {
-            await browser.runtime.sendMessage({
+            const delRes = await browser.runtime.sendMessage({
               type: 'DELETE_BACKUP',
               backupId: bk.id,
             });
+            if (delRes?.error) throw new Error(delRes.error);
             await loadAndRenderBackups();
           } catch (err: any) {
             alert(`Delete failed: ${err.message}`);
@@ -1454,7 +1572,6 @@ async function loadAndRenderBackups(): Promise<void> {
         }
       });
 
-      // Download button
       const downloadBtn = document.createElement('button');
       downloadBtn.className = 'btn btn-sm btn-ghost';
       downloadBtn.textContent = 'JSON';
@@ -1465,6 +1582,9 @@ async function loadAndRenderBackups(): Promise<void> {
             type: 'DOWNLOAD_BACKUP',
             backupId: bk.id,
           });
+          if (!backupData || backupData.error) {
+            throw new Error(backupData?.error || 'Failed to download backup');
+          }
           const jsonStr = JSON.stringify(backupData, null, 2);
           const blob = new Blob([jsonStr], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
@@ -1491,13 +1611,13 @@ async function loadAndRenderBackups(): Promise<void> {
 
       card.appendChild(topRow);
       card.appendChild(bodyRow);
-      backupsList.appendChild(card);
+      fragment.appendChild(card);
     }
+
+    backupsList.replaceChildren(fragment);
   } catch (err: any) {
     const errorEl = document.createElement('div');
-    errorEl.style.padding = '12px';
-    errorEl.style.textAlign = 'center';
-    errorEl.style.color = 'var(--status-red)';
+    errorEl.className = 'list-status-msg list-status-msg-error';
     errorEl.textContent = `Failed to load backups: ${err.message}`;
     backupsList.replaceChildren(errorEl);
   }
@@ -1509,22 +1629,23 @@ async function loadAndRenderBackups(): Promise<void> {
 async function exploreBackup(backupId: string): Promise<void> {
   backupExplorer.classList.remove('hidden');
   const loadingEl = document.createElement('div');
-  loadingEl.style.textAlign = 'center';
-  loadingEl.style.padding = '8px';
-  loadingEl.style.color = 'var(--text-muted)';
-  loadingEl.textContent = 'Loading snapshot details...';
+  loadingEl.className = 'list-status-msg';
+  loadingEl.textContent = 'Loading snapshot details';
   explorerContent.replaceChildren(loadingEl);
 
   try {
-    const record: BackupRecord = await browser.runtime.sendMessage({
+    const record: BackupRecord & { error?: string } = await browser.runtime.sendMessage({
       type: 'GET_BACKUP',
       backupId,
     });
+    if (!record || record.error) {
+      throw new Error(record?.error || 'Failed to load snapshot');
+    }
 
     explorerSnapshotName.textContent = `Backup (${record.reason})`;
     explorerSnapshotDate.textContent = new Date(record.timestamp).toLocaleString();
-    explorerContent.replaceChildren();
 
+    const fragment = document.createDocumentFragment();
     const workspacesToExplore = (record.backup && record.backup.workspaces) || record.snapshot?.workspaces || [];
 
     if (record.backup?.pinnedTabs && record.backup.pinnedTabs.length > 0) {
@@ -1532,7 +1653,7 @@ async function exploreBackup(backupId: string): Promise<void> {
       pinnedGroup.className = 'explorer-ws-group';
       const pTitle = document.createElement('div');
       pTitle.className = 'explorer-ws-title';
-      pTitle.textContent = `📌 Pinned Tabs (${record.backup.pinnedTabs.length})`;
+      pTitle.textContent = `Pinned Tabs (${record.backup.pinnedTabs.length})`;
       pinnedGroup.appendChild(pTitle);
       for (const tab of record.backup.pinnedTabs) {
         const tabItem = document.createElement('div');
@@ -1541,15 +1662,15 @@ async function exploreBackup(backupId: string): Promise<void> {
         tabItem.title = tab.url;
         pinnedGroup.appendChild(tabItem);
       }
-      explorerContent.appendChild(pinnedGroup);
+      fragment.appendChild(pinnedGroup);
     }
 
     if (workspacesToExplore.length === 0) {
       const emptyEl = document.createElement('div');
-      emptyEl.style.color = 'var(--text-muted)';
-      emptyEl.style.fontSize = '11px';
+      emptyEl.className = 'text-muted-xs';
       emptyEl.textContent = 'Empty snapshot';
-      explorerContent.appendChild(emptyEl);
+      fragment.appendChild(emptyEl);
+      explorerContent.replaceChildren(fragment);
       return;
     }
 
@@ -1561,11 +1682,11 @@ async function exploreBackup(backupId: string): Promise<void> {
       title.className = 'explorer-ws-title';
       if (ws.isDivider) {
         const isCustomized = Boolean(ws.name && ws.name.trim() !== '' && ws.name.trim() !== 'Divider');
-        title.textContent = isCustomized ? `⸻ Divider: ${ws.name.trim().toUpperCase()}` : '⸻ Divider';
+        title.textContent = isCustomized ? `Divider: ${ws.name.trim().toUpperCase()}` : 'Divider';
       } else {
         const count = ws.tabs ? ws.tabs.length : 0;
         const archivedTag = ws.isArchived ? ' [Archived]' : '';
-        title.textContent = `📁 ${ws.name}${archivedTag} (${count} tab${count === 1 ? '' : 's'})`;
+        title.textContent = `${ws.name}${archivedTag} (${count} tab${count === 1 ? '' : 's'})`;
       }
       wsGroup.appendChild(title);
 
@@ -1580,17 +1701,17 @@ async function exploreBackup(backupId: string): Promise<void> {
       } else if (!ws.isDivider) {
         const noTab = document.createElement('div');
         noTab.className = 'explorer-tab-item';
-        noTab.style.fontStyle = 'italic';
         noTab.textContent = 'No tabs';
         wsGroup.appendChild(noTab);
       }
 
-      explorerContent.appendChild(wsGroup);
+      fragment.appendChild(wsGroup);
     }
+
+    explorerContent.replaceChildren(fragment);
   } catch (err: any) {
     const errorEl = document.createElement('div');
-    errorEl.style.color = 'var(--status-red)';
-    errorEl.style.fontSize = '11px';
+    errorEl.className = 'text-muted-xs list-status-msg-error';
     errorEl.textContent = `Error loading snapshot: ${err.message}`;
     explorerContent.replaceChildren(errorEl);
   }
@@ -1629,28 +1750,31 @@ function processJsonContent(content: string, sourceName: string = 'backup.json')
       previewPinnedCount.textContent = `${loadedSynapseResult.pinnedCount} pinned`;
       previewTabsCount.textContent = `${loadedSynapseResult.tabCount} total tabs`;
 
-      // Render group chips with badges
-      previewGroupsChips.innerHTML = '';
+      const chipsFragment = document.createDocumentFragment();
       for (const ws of loadedSynapseResult.workspaces) {
         const chip = document.createElement('span');
         chip.className = 'group-chip';
         if (ws.isDivider) {
           const isCustomized = Boolean(ws.name && ws.name.trim() !== '' && ws.name.trim() !== 'Divider');
-          chip.textContent = isCustomized ? `— ${ws.name.trim().toUpperCase()} —` : '— Divider —';
-          chip.style.opacity = '0.6';
-          chip.style.borderStyle = 'dashed';
+          chip.textContent = isCustomized ? ws.name.trim().toUpperCase() : 'Divider';
+          chip.classList.add('group-chip-divider');
         } else if (ws.isArchived) {
-          chip.textContent = `📦 ${ws.name} (${ws.tabs.length})`;
-          chip.style.opacity = '0.75';
+          chip.textContent = `${ws.name} [Archived]`;
+          chip.classList.add('group-chip-archived');
+          const tabsCountSpan = document.createElement('span');
+          tabsCountSpan.className = 'group-chip-tabs';
+          tabsCountSpan.textContent = String(ws.tabs.length);
+          chip.appendChild(tabsCountSpan);
         } else {
           chip.textContent = ws.name;
           const tabsCountSpan = document.createElement('span');
           tabsCountSpan.className = 'group-chip-tabs';
-          tabsCountSpan.textContent = `(${ws.tabs.length})`;
+          tabsCountSpan.textContent = String(ws.tabs.length);
           chip.appendChild(tabsCountSpan);
         }
-        previewGroupsChips.appendChild(chip);
+        chipsFragment.appendChild(chip);
       }
+      previewGroupsChips.replaceChildren(chipsFragment);
 
       importPreviewCard.classList.remove('hidden');
     } else if (format === 'stg') {
@@ -1667,8 +1791,7 @@ function processJsonContent(content: string, sourceName: string = 'backup.json')
       previewPinnedCount.textContent = `${loadedStgResult.pinnedCount} pinned`;
       previewTabsCount.textContent = `${loadedStgResult.tabCount} total tabs`;
 
-      // Render group chips
-      previewGroupsChips.innerHTML = '';
+      const chipsFragment = document.createDocumentFragment();
       for (const ws of loadedStgResult.workspaces) {
         const chip = document.createElement('span');
         chip.className = 'group-chip';
@@ -1676,15 +1799,16 @@ function processJsonContent(content: string, sourceName: string = 'backup.json')
 
         const tabsCountSpan = document.createElement('span');
         tabsCountSpan.className = 'group-chip-tabs';
-        tabsCountSpan.textContent = `(${ws.tabs.length})`;
+        tabsCountSpan.textContent = String(ws.tabs.length);
         chip.appendChild(tabsCountSpan);
 
-        previewGroupsChips.appendChild(chip);
+        chipsFragment.appendChild(chip);
       }
+      previewGroupsChips.replaceChildren(chipsFragment);
 
       importPreviewCard.classList.remove('hidden');
     } else {
-      throw new Error('Unrecognized JSON format. File must be a SynapseTab backup or Simple Tab Groups export.');
+      throw new Error('Unrecognized JSON format. File must be a SynapseTab backup or Simple Tab Groups export');
     }
   } catch (err: any) {
     loadedStgResult = null;
@@ -1699,9 +1823,16 @@ function processJsonContent(content: string, sourceName: string = 'backup.json')
 }
 
 /**
- * Parses selected STG / SynapseTab JSON file and populates the preview card.
+ * Parses selected STG / SynapseTab JSON file after validating size limit.
  */
 async function handleFileSelected(file: File): Promise<void> {
+  if (file.size > MAX_BACKUP_FILE_BYTES) {
+    importFeedbackMsg.className = 'import-feedback error';
+    importFeedbackMsg.textContent = 'File exceeds 15 MB size limit';
+    importFeedbackMsg.classList.remove('hidden');
+    return;
+  }
+
   try {
     const content = await file.text();
     processJsonContent(content, file.name);
@@ -1717,7 +1848,13 @@ pullNowBtn?.addEventListener('click', async () => {
   pullNowBtn.classList.add('spinning');
   try {
     const res = await browser.runtime.sendMessage({ type: 'PULL_NOW' });
-    if (res && res.pulled) {
+    if (res?.error) {
+      renderSyncStatus({
+        state: 'error',
+        lastSyncTime: null,
+        errorMessage: res.error,
+      });
+    } else if (res && res.pulled) {
       renderSyncStatus({
         state: 'synced',
         lastSyncTime: Date.now(),
@@ -1726,6 +1863,7 @@ pullNowBtn?.addEventListener('click', async () => {
     }
   } catch (err: any) {
     console.error('[SynapseTab Pull Error]', err);
+    renderSyncStatus({ state: 'error', lastSyncTime: null, errorMessage: err?.message || 'Pull failed' });
   } finally {
     setTimeout(() => {
       pullNowBtn.classList.remove('spinning');
@@ -1740,11 +1878,13 @@ pushNowBtn.addEventListener('click', async () => {
 
   try {
     const updatedStatus = await browser.runtime.sendMessage({ type: 'PUSH_NOW' });
-    if (updatedStatus) {
+    if (updatedStatus?.error) {
+      renderSyncStatus({ state: 'error', lastSyncTime: null, errorMessage: updatedStatus.error });
+    } else if (updatedStatus && typeof updatedStatus.state === 'string') {
       renderSyncStatus(updatedStatus);
     }
   } catch (err: any) {
-    renderSyncStatus({ state: 'error', lastSyncTime: null, errorMessage: err.message });
+    renderSyncStatus({ state: 'error', lastSyncTime: null, errorMessage: err?.message || 'Push failed' });
   } finally {
     setTimeout(() => {
       pushNowBtn.classList.remove('spinning');
@@ -1755,13 +1895,11 @@ pushNowBtn.addEventListener('click', async () => {
 
 settingsBtn.addEventListener('click', async () => {
   if (!document.body.classList.contains('tab-mode')) {
-    // Popup Mode: Open dedicated full-page tab with workspaces section active
     await browser.tabs.create({
       url: browser.runtime.getURL('popup/index.html?mode=tab&section=workspaces'),
     });
     window.close();
   } else {
-    // Tab Mode: Switch to workspaces section
     await switchSection('workspaces');
   }
 });
@@ -1789,6 +1927,7 @@ exportSynapseBtn?.addEventListener('click', async () => {
 
   try {
     const backupData = await browser.runtime.sendMessage({ type: 'EXPORT_SYNAPSE_BACKUP' });
+    if (backupData?.error) throw new Error(backupData.error);
     const jsonStr = JSON.stringify(backupData, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1823,6 +1962,7 @@ exportStgBtn?.addEventListener('click', async () => {
 
   try {
     const stgData = await browser.runtime.sendMessage({ type: 'EXPORT_STG' });
+    if (stgData?.error) throw new Error(stgData.error);
     const jsonStr = JSON.stringify(stgData, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1885,9 +2025,45 @@ stgDropZone.addEventListener('drop', (e) => {
 // ==========================================================================
 // Debug & Diagnostics Subsystem
 // ==========================================================================
+interface CachedTabCountChange {
+  current: number;
+  delta?: string | number;
+}
+
 let allDebugLogs: DebugLogEntry[] = [];
 let currentDebugFilter: 'all' | 'error' | 'warn' | 'sync' | 'info' = 'all';
 let debugLiveTimer: ReturnType<typeof setInterval> | null = null;
+let debugSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let lastRenderedLogsLength = -1;
+let lastRenderedLastLogId: string | null = null;
+const tabCountChangeCache = new Map<string, CachedTabCountChange | null>();
+
+function getCachedTabCountChange(entry: DebugLogEntry): CachedTabCountChange | null {
+  if (tabCountChangeCache.has(entry.id)) {
+    return tabCountChangeCache.get(entry.id) ?? null;
+  }
+
+  let parsedResult: CachedTabCountChange | null = null;
+  if (entry.details) {
+    try {
+      const parsed = JSON.parse(entry.details);
+      if (parsed && parsed.tabCountChange && typeof parsed.tabCountChange.current === 'number') {
+        parsedResult = {
+          current: parsed.tabCountChange.current,
+          delta: parsed.tabCountChange.delta,
+        };
+      }
+    } catch {
+      // Ignore malformed details JSON
+    }
+  }
+
+  if (tabCountChangeCache.size > 500) {
+    tabCountChangeCache.clear();
+  }
+  tabCountChangeCache.set(entry.id, parsedResult);
+  return parsedResult;
+}
 
 function startDebugLiveTimer(): void {
   if (debugLiveTimer) clearInterval(debugLiveTimer);
@@ -1917,8 +2093,9 @@ async function loadAndRenderDebugData(isLiveUpdate: boolean = false): Promise<vo
         : `State: ${state} • Last: ${diag.status?.lastSyncTime ? new Date(diag.status.lastSyncTime).toLocaleTimeString() : 'never'}`;
 
       const hasChanges = diag.localVersionState?.hasLocalChanges;
-      debugLocalChanges.textContent = hasChanges ? '⚠️ Pending Changes' : 'Clean';
-      debugLocalChanges.style.color = hasChanges ? '#fbbf24' : '#4ade80';
+      debugLocalChanges.textContent = hasChanges ? 'Pending Changes' : 'Clean';
+      debugLocalChanges.classList.remove('debug-metric-warning', 'debug-metric-positive');
+      debugLocalChanges.classList.add(hasChanges ? 'debug-metric-warning' : 'debug-metric-positive');
       debugInitialSync.textContent = `Initial sync: ${diag.localVersionState?.initialSyncCompleted ? 'completed' : 'pending'}`;
 
       debugServerUrl.textContent = diag.settings?.backendUrl || 'None';
@@ -1930,27 +2107,42 @@ async function loadAndRenderDebugData(isLiveUpdate: boolean = false): Promise<vo
 
       if (!isLiveUpdate) {
         debugServerStatus.textContent = 'Testing...';
-        SynapseApiClient.testConnection(diag.settings.backendUrl, diag.settings.syncSecret)
+        debugServerStatus.classList.remove('debug-metric-positive', 'debug-metric-negative');
+        SynapseApiClient.testConnection(diag.settings.backendUrl)
           .then((testRes) => {
             if (testRes.ok) {
               debugServerStatus.textContent = `Connected (${testRes.latencyMs}ms)`;
-              debugServerStatus.style.color = '#4ade80';
+              debugServerStatus.classList.add('debug-metric-positive');
+              debugServerStatus.classList.remove('debug-metric-negative');
             } else {
               debugServerStatus.textContent = 'Degraded / Error';
-              debugServerStatus.style.color = '#f87171';
+              debugServerStatus.classList.add('debug-metric-negative');
+              debugServerStatus.classList.remove('debug-metric-positive');
             }
           })
           .catch(() => {
             debugServerStatus.textContent = 'Offline';
-            debugServerStatus.style.color = '#f87171';
+            debugServerStatus.classList.add('debug-metric-negative');
+            debugServerStatus.classList.remove('debug-metric-positive');
           });
       }
     }
 
-    const errCount = allDebugLogs.filter((l) => l.level === 'error').length;
-    const warnCount = allDebugLogs.filter((l) => l.level === 'warn').length;
-    const syncCount = allDebugLogs.filter((l) => l.level === 'sync').length;
-    const infoCount = allDebugLogs.filter((l) => l.level === 'info').length;
+    const nextLastId = allDebugLogs.length > 0 ? allDebugLogs[allDebugLogs.length - 1].id : null;
+    if (isLiveUpdate && allDebugLogs.length === lastRenderedLogsLength && nextLastId === lastRenderedLastLogId) {
+      return;
+    }
+
+    let errCount = 0;
+    let warnCount = 0;
+    let syncCount = 0;
+    let infoCount = 0;
+    for (const l of allDebugLogs) {
+      if (l.level === 'error') errCount++;
+      else if (l.level === 'warn') warnCount++;
+      else if (l.level === 'sync') syncCount++;
+      else if (l.level === 'info') infoCount++;
+    }
 
     countAllLogs.textContent = String(allDebugLogs.length);
     countErrorLogs.textContent = String(errCount);
@@ -1967,6 +2159,9 @@ async function loadAndRenderDebugData(isLiveUpdate: boolean = false): Promise<vo
 function renderDebugLogs(): void {
   const searchTerm = debugSearchInput.value.trim().toLowerCase();
 
+  lastRenderedLogsLength = allDebugLogs.length;
+  lastRenderedLastLogId = allDebugLogs.length > 0 ? allDebugLogs[allDebugLogs.length - 1].id : null;
+
   const filtered = allDebugLogs.filter((entry) => {
     if (currentDebugFilter !== 'all' && entry.level !== currentDebugFilter) {
       return false;
@@ -1981,21 +2176,20 @@ function renderDebugLogs(): void {
   });
 
   debugShowingCount.textContent = String(filtered.length);
-  debugLogsContainer.innerHTML = '';
 
   if (filtered.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'debug-empty-state';
     empty.textContent = allDebugLogs.length === 0
-      ? 'No logs captured yet. Tab activity and sync events will appear here.'
-      : 'No logs match the current filter or search criteria.';
-    debugLogsContainer.appendChild(empty);
+      ? 'No logs captured yet'
+      : 'No matching logs';
+    debugLogsContainer.replaceChildren(empty);
     return;
   }
 
-  const reversed = [...filtered].reverse();
-
-  for (const entry of reversed) {
+  const fragment = document.createDocumentFragment();
+  for (let i = filtered.length - 1; i >= 0; i--) {
+    const entry = filtered[i];
     const row = document.createElement('div');
     row.className = 'debug-log-line';
 
@@ -2016,24 +2210,19 @@ function renderDebugLogs(): void {
     cat.className = 'debug-log-cat';
     cat.textContent = `[${entry.category}]`;
 
-    // Extract tabCountChange if present in details
     let tabCountChip: HTMLElement | null = null;
-    if (entry.details) {
-      try {
-        const parsed = JSON.parse(entry.details);
-        if (parsed && parsed.tabCountChange && typeof parsed.tabCountChange.current === 'number') {
-          const { current, delta } = parsed.tabCountChange;
-          tabCountChip = document.createElement('span');
-          tabCountChip.className = 'debug-log-tabs-chip';
-          const hasDelta = delta !== undefined && delta !== '0' && delta !== '+0';
-          if (typeof delta === 'string' && delta.startsWith('+') && delta !== '+0') {
-            tabCountChip.classList.add('delta-inc');
-          } else if (typeof delta === 'string' && delta.startsWith('-')) {
-            tabCountChip.classList.add('delta-dec');
-          }
-          tabCountChip.textContent = `tabs: ${current}${hasDelta ? ` (${delta})` : ''}`;
-        }
-      } catch { }
+    const cachedChange = getCachedTabCountChange(entry);
+    if (cachedChange) {
+      const { current, delta } = cachedChange;
+      tabCountChip = document.createElement('span');
+      tabCountChip.className = 'debug-log-tabs-chip';
+      const hasDelta = delta !== undefined && delta !== '0' && delta !== '+0';
+      if (typeof delta === 'string' && delta.startsWith('+') && delta !== '+0') {
+        tabCountChip.classList.add('delta-inc');
+      } else if (typeof delta === 'string' && delta.startsWith('-')) {
+        tabCountChip.classList.add('delta-dec');
+      }
+      tabCountChip.textContent = `tabs: ${current}${hasDelta ? ` (${delta})` : ''}`;
     }
 
     const msg = document.createElement('span');
@@ -2070,8 +2259,10 @@ function renderDebugLogs(): void {
       row.appendChild(header);
     }
 
-    debugLogsContainer.appendChild(row);
+    fragment.appendChild(row);
   }
+
+  debugLogsContainer.replaceChildren(fragment);
 }
 
 // Debug Filter Chip Listeners
@@ -2085,7 +2276,10 @@ document.querySelectorAll('.debug-filter-chip').forEach((btn) => {
 });
 
 debugSearchInput.addEventListener('input', () => {
-  renderDebugLogs();
+  if (debugSearchTimer) clearTimeout(debugSearchTimer);
+  debugSearchTimer = setTimeout(() => {
+    renderDebugLogs();
+  }, 150);
 });
 
 debugLiveAutoRefresh.addEventListener('change', () => {
@@ -2107,15 +2301,10 @@ copyDebugLogsBtn.addEventListener('click', async () => {
   const text = allDebugLogs
     .map((l) => {
       const date = new Date(l.timestamp).toISOString();
-      let tabPrefix = '';
-      if (l.details) {
-        try {
-          const parsed = JSON.parse(l.details);
-          if (parsed && parsed.tabCountChange && typeof parsed.tabCountChange.current === 'number') {
-            tabPrefix = ` [tabs: ${parsed.tabCountChange.current} (${parsed.tabCountChange.delta})]`;
-          }
-        } catch { }
-      }
+      const cachedChange = getCachedTabCountChange(l);
+      const tabPrefix = cachedChange
+        ? ` [tabs: ${cachedChange.current} (${cachedChange.delta})]`
+        : '';
       const det = l.details ? `\nDetails: ${l.details}` : '';
       return `[${date}] [${l.level.toUpperCase()}] [${l.category}]${tabPrefix} ${l.message}${det}`;
     })
@@ -2135,6 +2324,7 @@ copyDebugLogsBtn.addEventListener('click', async () => {
 clearDebugLogsBtn.addEventListener('click', async () => {
   if (confirm('Clear all debug logs?')) {
     await browser.runtime.sendMessage({ type: 'CLEAR_DEBUG_LOGS' });
+    tabCountChangeCache.clear();
     await loadAndRenderDebugData();
   }
 });
@@ -2170,7 +2360,8 @@ createBackupBtn.addEventListener('click', async () => {
   createBackupBtn.textContent = 'Backing up...';
 
   try {
-    await browser.runtime.sendMessage({ type: 'CREATE_BACKUP' });
+    const res = await browser.runtime.sendMessage({ type: 'CREATE_BACKUP' });
+    if (res?.error) throw new Error(res.error);
     await loadAndRenderBackups();
   } catch (err: any) {
     alert(`Failed to create backup: ${err.message}`);
@@ -2191,10 +2382,11 @@ saveBackupConfigBtn.addEventListener('click', async () => {
   };
 
   try {
-    await browser.runtime.sendMessage({
+    const res = await browser.runtime.sendMessage({
       type: 'UPDATE_BACKUP_CONFIG',
       config: newConfig,
     });
+    if (res?.error) throw new Error(res.error);
     await loadAndRenderBackups();
   } catch (err: any) {
     alert(`Failed to save policy: ${err.message}`);
@@ -2208,12 +2400,11 @@ saveBackupConfigBtn.addEventListener('click', async () => {
 saveSettingsBtn.addEventListener('click', async () => {
   saveSettingsBtn.disabled = true;
   saveSettingsBtn.textContent = 'Saving...';
-  settingsFeedbackMsg.className = 'import-feedback hidden';
+  settingsFeedbackMsg.className = 'import-feedback feedback-mt hidden';
 
   let rawUrl = settingBackendUrl.value.trim() || 'http://localhost:8080';
   const secret = settingSyncSecret.value.trim();
 
-  // Test connection and auto-heal URL
   try {
     const testRes = await SynapseApiClient.testConnection(rawUrl, secret);
     if (testRes.ok && testRes.effectiveUrl) {
@@ -2224,10 +2415,20 @@ saveSettingsBtn.addEventListener('click', async () => {
     rawUrl = SynapseApiClient.normalizeUrl(rawUrl);
   }
 
+  const userId = settingUserId.value.trim() || 'default';
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(userId)) {
+    settingsFeedbackMsg.className = 'import-feedback feedback-mt error';
+    settingsFeedbackMsg.textContent = 'User ID must be 1–64 characters using letters, numbers, dots, hyphens, or underscores';
+    settingsFeedbackMsg.classList.remove('hidden');
+    saveSettingsBtn.disabled = false;
+    saveSettingsBtn.textContent = 'Save Configuration';
+    return;
+  }
+
   const newSettings: SynapseSettings = {
     backendUrl: rawUrl,
     syncSecret: settingSyncSecret.value.trim() || 'synapse_dev_secret_123',
-    userId: settingUserId.value.trim() || 'default',
+    userId,
     clientId: settingClientId.value.trim() || 'laptop-firefox-01',
     pollIntervalSeconds: 15,
     debounceDelayMs: typeof currentSettings?.debounceDelayMs === 'number' ? currentSettings.debounceDelayMs : 3000,
@@ -2236,13 +2437,12 @@ saveSettingsBtn.addEventListener('click', async () => {
   await browser.storage.local.set({ settings: newSettings });
   currentSettings = newSettings;
 
-  settingsFeedbackMsg.className = 'import-feedback success';
-  settingsFeedbackMsg.textContent = `✓ Configuration saved successfully! (${rawUrl})`;
+  settingsFeedbackMsg.className = 'import-feedback feedback-mt success';
+  settingsFeedbackMsg.textContent = `Configuration saved (${rawUrl})`;
   settingsFeedbackMsg.classList.remove('hidden');
   saveSettingsBtn.disabled = false;
   saveSettingsBtn.textContent = 'Save Configuration';
 
-  // Trigger immediate push
   pushNowBtn.click();
 });
 
@@ -2250,31 +2450,31 @@ saveSettingsBtn.addEventListener('click', async () => {
 testConnectionBtn?.addEventListener('click', async () => {
   testConnectionBtn.disabled = true;
   testConnectionBtn.textContent = 'Testing...';
-  settingsFeedbackMsg.className = 'import-feedback hidden';
+  settingsFeedbackMsg.className = 'import-feedback feedback-mt hidden';
 
   const rawUrl = settingBackendUrl.value.trim();
   const secret = settingSyncSecret.value.trim();
 
   try {
-    const res = await SynapseApiClient.testConnection(rawUrl, secret);
+    const res: TestConnectionResult = await SynapseApiClient.testConnection(rawUrl, secret);
 
     if (res.ok) {
       if (res.autoSwitchedProtocol || res.effectiveUrl !== rawUrl) {
         settingBackendUrl.value = res.effectiveUrl;
       }
-      settingsFeedbackMsg.className = 'import-feedback success';
+      settingsFeedbackMsg.className = 'import-feedback feedback-mt success';
       const switchNotice = res.autoSwitchedProtocol
         ? ` (Auto-detected ${res.effectiveUrl.startsWith('https') ? 'HTTPS' : 'HTTP'})`
         : '';
-      settingsFeedbackMsg.textContent = `✓ Server is reachable!${switchNotice} (Status: ${res.status}, Redis: ${res.redis}, Latency: ${res.latencyMs}ms)`;
+      settingsFeedbackMsg.textContent = `Server reachable${switchNotice} (Status: ${res.status}, Redis: ${res.redis}, Latency: ${res.latencyMs}ms)`;
       settingsFeedbackMsg.classList.remove('hidden');
     } else {
-      settingsFeedbackMsg.className = 'import-feedback error';
+      settingsFeedbackMsg.className = 'import-feedback feedback-mt error';
       settingsFeedbackMsg.textContent = `Connection failed: ${res.error || 'Server unreachable'}`;
       settingsFeedbackMsg.classList.remove('hidden');
     }
   } catch (err: any) {
-    settingsFeedbackMsg.className = 'import-feedback error';
+    settingsFeedbackMsg.className = 'import-feedback feedback-mt error';
     settingsFeedbackMsg.textContent = `Connection failed: ${err.message}`;
     settingsFeedbackMsg.classList.remove('hidden');
   } finally {
@@ -2305,7 +2505,7 @@ saveCustomizationBtn?.addEventListener('click', async () => {
   if (!settingDebounceDelay || !customizationFeedbackMsg) return;
   saveCustomizationBtn.disabled = true;
   saveCustomizationBtn.textContent = 'Saving...';
-  customizationFeedbackMsg.className = 'import-feedback hidden';
+  customizationFeedbackMsg.className = 'import-feedback feedback-mt hidden';
 
   try {
     const parsed = parseInt(settingDebounceDelay.value, 10);
@@ -2322,12 +2522,12 @@ saveCustomizationBtn?.addEventListener('click', async () => {
     await browser.storage.local.set({ settings: updated });
     currentSettings = updated;
 
-    customizationFeedbackMsg.className = 'import-feedback success';
-    customizationFeedbackMsg.textContent = `✓ Customization saved! Debounce delay set to ${delay}ms.`;
+    customizationFeedbackMsg.className = 'import-feedback feedback-mt success';
+    customizationFeedbackMsg.textContent = `Preferences saved (Debounce delay: ${delay}ms)`;
     customizationFeedbackMsg.classList.remove('hidden');
   } catch (err: any) {
-    customizationFeedbackMsg.className = 'import-feedback error';
-    customizationFeedbackMsg.textContent = `Failed to save customization: ${err.message}`;
+    customizationFeedbackMsg.className = 'import-feedback feedback-mt error';
+    customizationFeedbackMsg.textContent = `Failed to save preferences: ${err.message}`;
     customizationFeedbackMsg.classList.remove('hidden');
   } finally {
     saveCustomizationBtn.disabled = false;
@@ -2349,48 +2549,58 @@ confirmDestroyCheckbox?.addEventListener('change', () => {
   }
 });
 
+function setDestroyButtonContent(btn: HTMLButtonElement, label: string, withIcon: boolean): void {
+  const span = document.createElement('span');
+  span.textContent = label;
+  if (withIcon) {
+    btn.replaceChildren(
+      createSvgElement(16, 16, [
+        { tag: 'polyline', attrs: { points: '3 6 5 6 21 6' } },
+        { tag: 'path', attrs: { d: 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2' } },
+      ]),
+      span
+    );
+  } else {
+    btn.replaceChildren(span);
+  }
+}
+
 executeDestroyBtn?.addEventListener('click', async () => {
   if (!confirmDestroyCheckbox || !confirmDestroyCheckbox.checked || !executeDestroyBtn || !destroyFeedbackMsg) {
     return;
   }
 
   const confirmed = window.confirm(
-    'Are you ABSOLUTELY sure you want to permanently delete all saved workspaces locally and on the remote server?\n\nThis will reset your local tabs and erase the remote state snapshot.'
+    'Are you sure you want to permanently delete all saved workspaces locally and on the remote server?\n\nThis will reset your local tabs and erase the remote state snapshot.'
   );
   if (!confirmed) {
     return;
   }
 
   executeDestroyBtn.disabled = true;
-  executeDestroyBtn.innerHTML = `<span>Destroying all workspaces...</span>`;
-  destroyFeedbackMsg.className = 'import-feedback hidden';
+  setDestroyButtonContent(executeDestroyBtn, 'Destroying all workspaces...', false);
+  destroyFeedbackMsg.className = 'import-feedback feedback-mt hidden';
 
   try {
     const response = await browser.runtime.sendMessage({ type: 'DESTROY_ALL_WORKSPACES' });
     if (response && response.success) {
-      destroyFeedbackMsg.className = 'import-feedback success';
-      destroyFeedbackMsg.textContent = `✓ ${response.message || 'All workspaces deleted locally and on remote server.'}`;
+      destroyFeedbackMsg.className = 'import-feedback feedback-mt success';
+      destroyFeedbackMsg.textContent = response.message || 'All workspaces deleted locally and on remote server';
       destroyFeedbackMsg.classList.remove('hidden');
       confirmDestroyCheckbox.checked = false;
       await refreshState();
     } else {
-      destroyFeedbackMsg.className = 'import-feedback error';
-      destroyFeedbackMsg.textContent = response?.message || 'Error occurred while destroying workspaces.';
+      destroyFeedbackMsg.className = 'import-feedback feedback-mt error';
+      destroyFeedbackMsg.textContent = response?.message || 'Error occurred while destroying workspaces';
       destroyFeedbackMsg.classList.remove('hidden');
     }
   } catch (err: any) {
-    destroyFeedbackMsg.className = 'import-feedback error';
+    destroyFeedbackMsg.className = 'import-feedback feedback-mt error';
     destroyFeedbackMsg.textContent = `Failed to destroy workspaces: ${err.message}`;
     destroyFeedbackMsg.classList.remove('hidden');
   } finally {
     executeDestroyBtn.disabled = false;
-    executeDestroyBtn.innerHTML = `
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="3 6 5 6 21 6"></polyline>
-        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-      </svg>
-      <span>Destroy All Workspaces (Local & Remote)</span>
-    `;
+    setDestroyButtonContent(executeDestroyBtn, 'Destroy All Workspaces (Local & Remote)', true);
   }
 });
 
@@ -2408,10 +2618,14 @@ cancelAddWsBtn.addEventListener('click', () => {
 confirmAddWsBtn.addEventListener('click', async () => {
   const name = newWorkspaceInput.value.trim();
   if (name) {
-    await browser.runtime.sendMessage({
+    const res = await browser.runtime.sendMessage({
       type: 'CREATE_WORKSPACE',
       name,
     });
+    if (res?.error) {
+      alert(res.error);
+      return;
+    }
     newWorkspaceRow.classList.add('hidden');
     await refreshState();
   }
@@ -2492,7 +2706,7 @@ wsColorPalette?.addEventListener('click', (e) => {
   if (target) {
     const color = target.getAttribute('data-color');
     if (color) {
-      currentEditColor = color;
+      currentEditColor = getSafeHexColor(color, DEFAULT_ACCENT_COLOR);
       wsColorPalette.querySelectorAll('.color-swatch').forEach((s) => s.classList.remove('active'));
       target.classList.add('active');
       updateModalPreview();
@@ -2522,7 +2736,7 @@ saveWsEditBtn?.addEventListener('click', async () => {
   saveWsEditBtn.textContent = 'Saving...';
 
   try {
-    await browser.runtime.sendMessage({
+    const res = await browser.runtime.sendMessage({
       type: 'UPDATE_WORKSPACE',
       workspaceId: editingWorkspace.id,
       name: newName,
@@ -2531,10 +2745,12 @@ saveWsEditBtn?.addEventListener('click', async () => {
       color: currentEditColor,
       icon: icon,
     });
+    if (res?.error) throw new Error(res.error);
     closeWorkspaceEditModal();
     await refreshState();
-  } catch (err) {
+  } catch (err: any) {
     console.error('[Popup] Failed to update workspace:', err);
+    alert(err?.message || 'Failed to update workspace');
   } finally {
     saveWsEditBtn.disabled = false;
     saveWsEditBtn.textContent = 'Save Changes';
@@ -2564,11 +2780,12 @@ promptArchiveWsBtn?.addEventListener('click', async () => {
   }
 
   try {
-    await browser.runtime.sendMessage({
+    const res = await browser.runtime.sendMessage({
       type: 'ARCHIVE_WORKSPACE',
       workspaceId: editingWorkspace.id,
       archive: nextArchiveState,
     });
+    if (res?.error) throw new Error(res.error);
     closeWorkspaceEditModal();
     await refreshState();
   } catch (err: any) {
@@ -2584,9 +2801,13 @@ promptArchiveWsBtn?.addEventListener('click', async () => {
 });
 
 addDividerBtn?.addEventListener('click', async () => {
-  await browser.runtime.sendMessage({
+  const res = await browser.runtime.sendMessage({
     type: 'CREATE_DIVIDER',
   });
+  if (res?.error) {
+    alert(res.error);
+    return;
+  }
   await refreshState();
 });
 
@@ -2619,14 +2840,16 @@ confirmDeleteWsBtn?.addEventListener('click', async () => {
   confirmDeleteWsBtn.textContent = 'Deleting...';
 
   try {
-    await browser.runtime.sendMessage({
+    const res = await browser.runtime.sendMessage({
       type: 'DELETE_WORKSPACE',
       workspaceId: editingWorkspace.id,
     });
+    if (res?.error) throw new Error(res.error);
     closeWorkspaceEditModal();
     await refreshState();
-  } catch (err) {
+  } catch (err: any) {
     console.error('[Popup] Failed to delete workspace:', err);
+    alert(err?.message || 'Failed to delete workspace');
   } finally {
     confirmDeleteWsBtn.disabled = false;
     confirmDeleteWsBtn.textContent = 'Confirm Delete';
@@ -2635,30 +2858,38 @@ confirmDeleteWsBtn?.addEventListener('click', async () => {
 
 // Initialization
 document.addEventListener('DOMContentLoaded', async () => {
+  syncManifestVersion();
+
   const urlParams = new URLSearchParams(window.location.search);
   const isStartupLoading = urlParams.get('mode') === 'startup-loading';
-  const isTab = urlParams.get('mode') === 'tab' || isStartupLoading || !window.location.href.startsWith('moz-extension://') || window.innerWidth > 500;
+  const forcePopup = Boolean((window as any).__SYNAPSE_FORCE_POPUP__);
+  const isTab =
+    !forcePopup &&
+    (urlParams.get('mode') === 'tab' ||
+      isStartupLoading ||
+      !window.location.href.startsWith('moz-extension://') ||
+      window.innerWidth > 500);
 
   if (isStartupLoading) {
     document.body.classList.add('tab-mode', 'startup-loading-mode');
     restoreLoadingOverlay.classList.remove('hidden');
     restoreLoadingTitle.textContent = 'Loading Workspaces & Tabs';
-    restoreLoadingStatus.textContent = 'Downloading your workspaces and tabs from the server...';
-    restoreLoadingDetail.textContent = 'Materializing tabs in suspended state to ensure instant launch and zero RAM impact. Please wait...';
+    restoreLoadingStatus.textContent = 'Downloading workspaces and tabs from server';
+    restoreLoadingDetail.textContent = 'Materializing tabs in suspended state to preserve memory';
     restoreProgressBar.className = 'restore-progress-bar indeterminate';
     restoreCompletedActions.classList.add('hidden');
 
     browser.runtime.onMessage.addListener((message: any) => {
       if (message.type === 'STARTUP_SYNC_COMPLETED') {
         if (message.success) {
-          restoreLoadingTitle.textContent = 'Workspaces Ready';
-          restoreLoadingStatus.textContent = 'All workspaces and tabs are now synchronized.';
+          restoreLoadingTitle.textContent = 'Workspaces ready';
+          restoreLoadingStatus.textContent = 'All workspaces and tabs are synchronized';
           restoreProgressBar.className = 'restore-progress-bar success';
           restoreIconCenter.classList.add('success');
         } else {
-          restoreLoadingTitle.textContent = 'Sync Offline';
-          restoreLoadingStatus.textContent = message.errorMessage || 'Unable to reach sync server. Operating offline.';
-          restoreLoadingDetail.textContent = 'Continuing with local workspaces...';
+          restoreLoadingTitle.textContent = 'Sync offline';
+          restoreLoadingStatus.textContent = message.errorMessage || 'Unable to reach sync server. Operating offline';
+          restoreLoadingDetail.textContent = 'Continuing with local workspaces';
         }
       }
     });
@@ -2675,28 +2906,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.body.classList.add('tab-mode');
   }
 
-  const requestedSection = urlParams.get('section') as any;
-  if (
-    isTab &&
-    requestedSection &&
-    [
-      'workspaces',
-      'backups',
-      'importExport',
-      'settings',
-      'customization',
-      'information',
-      'destroy',
-      'debug',
-    ].includes(requestedSection)
-  ) {
-    await switchSection(requestedSection);
-  } else {
-    await switchSection('workspaces');
-  }
+  const requestedSection = urlParams.get('section') as NavSection | null;
+  const validSections: NavSection[] = [
+    'workspaces',
+    'backups',
+    'importExport',
+    'settings',
+    'customization',
+    'information',
+    'destroy',
+    'debug',
+  ];
+  const initialSection: NavSection =
+    isTab && requestedSection && validSections.includes(requestedSection)
+      ? requestedSection
+      : 'workspaces';
 
+  await switchSection(initialSection);
   await loadAndDisplaySettings();
-  await refreshState();
+
+  if (initialSection !== 'workspaces') {
+    await refreshState();
+  }
 
   // Footer version tag opens Information section
   document.querySelectorAll('.version-tag').forEach((el) => {
@@ -2712,20 +2943,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // If opened with restoreBackupId, trigger restore in foreground with loading screen
+  // If opened with restoreBackupId, confirm explicitly before restoring in foreground
   const restoreBackupId = urlParams.get('restoreBackupId');
   if (restoreBackupId) {
     window.history.replaceState({}, document.title, window.location.pathname + '?mode=tab&section=backups');
-    await executeRestoreWithLoadingScreen(restoreBackupId, 'Selected Server Backup');
+    if (confirm('Restore the selected server backup? Current workspace tabs will synchronize with this snapshot.')) {
+      await executeRestoreWithLoadingScreen(restoreBackupId, 'Selected Server Backup');
+    }
   }
 });
 
 // Reactively update popup UI when remote sync or background updates modify storage
 browser.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === 'local') {
-    if (changes.workspaces || changes.sync_status || changes.active_workspace_id) {
+  if (areaName !== 'local') return;
+
+  const hasWorkspaceChange = Boolean(changes.workspaces || changes.active_workspace_id);
+  const hasSyncStatusChange = Boolean(changes.sync_status);
+
+  if (hasSyncStatusChange && !hasWorkspaceChange) {
+    if (changes.sync_status.newValue) {
+      renderSyncStatus(changes.sync_status.newValue);
+    }
+    return;
+  }
+
+  if (hasWorkspaceChange) {
+    if (workspacesSection.classList.contains('hidden')) {
+      workspacesDirty = true;
+      if (hasSyncStatusChange && changes.sync_status.newValue) {
+        renderSyncStatus(changes.sync_status.newValue);
+      }
+    } else {
+      workspacesDirty = false;
       refreshState();
     }
   }
 });
 
+export { workspacesDirty };

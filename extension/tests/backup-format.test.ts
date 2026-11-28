@@ -3,6 +3,7 @@ import {
   exportToSynapseFormat,
   importFromSynapseFormat,
   detectBackupFormat,
+  sanitizeTabUrl,
   SynapseTabBackupData,
 } from '../src/backup-format.js';
 import { Workspace, TabItem } from '../src/types.js';
@@ -206,5 +207,48 @@ describe('SynapseTab Native Backup Format Tests', () => {
     expect(imported.workspaces[1].isDivider).toBe(true);
     expect(imported.workspaces[3].name).toBe('');
     expect(imported.workspaces[3].isDivider).toBe(true);
+  });
+
+  it('sanitizeTabUrl fails closed on unsafe schemes and control-char injections', () => {
+    expect(sanitizeTabUrl('https://example.com/path?x=1')).toBe('https://example.com/path?x=1');
+    expect(sanitizeTabUrl('http://localhost:8080')).toBe('http://localhost:8080');
+    expect(sanitizeTabUrl('about:blank')).toBe('about:blank');
+    expect(sanitizeTabUrl('about:newtab')).toBe('about:newtab');
+
+    const dangerousUrls = [
+      'file:///etc/passwd',
+      'data:image/svg+xml,<svg onload="alert(1)"/>',
+      'data:text/html,<script>alert(1)</script>',
+      'chrome://settings',
+      'moz-extension://1234-5678/popup.html',
+      'about:config',
+      'javascript:alert(1)',
+      'java\tscript:alert(1)',
+      '\u0000javascript:alert(1)',
+    ];
+
+    for (const url of dangerousUrls) {
+      expect(sanitizeTabUrl(url)).toBe('about:blank');
+    }
+  });
+
+  it('importFromSynapseFormat neutralizes reserved workspace IDs to prevent prototype pollution', () => {
+    const maliciousBackup = {
+      format: 'synapsetab-backup',
+      version: '1.6.0',
+      workspaces: [
+        { id: '__proto__', name: 'Proto WS', tabs: [] },
+        { id: 'constructor', name: 'Constructor WS', tabs: [] },
+        { id: 'prototype', name: 'Prototype WS', tabs: [] },
+      ],
+    };
+
+    const result = importFromSynapseFormat(maliciousBackup);
+
+    expect(result.workspaces).toHaveLength(3);
+    expect(result.workspaces[0].id).toBe('ws-1');
+    expect(result.workspaces[1].id).toBe('ws-2');
+    expect(result.workspaces[2].id).toBe('ws-3');
+    expect((Object.prototype as any).name).toBeUndefined();
   });
 });

@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { WorkspaceManager, StoredWorkspace } from '../src/workspaces.js';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { WorkspaceManager, StoredWorkspace, isSafeWebUrl } from '../src/workspaces.js';
 
 describe('WorkspaceManager Unit Tests', () => {
   let localStorageData: Record<string, any>;
@@ -281,6 +281,104 @@ describe('WorkspaceManager Unit Tests', () => {
 
       // Tab 5 must NOT be discarded
       expect(discardedTabs.has(5)).toBe(false);
+    });
+  });
+
+  describe('Security Hardening & Storage Optimization (v1.6.0)', () => {
+    describe('isSafeWebUrl', () => {
+      it('accepts standard http, https, about:blank, and about:newtab URLs', () => {
+        expect(isSafeWebUrl('http://example.com')).toBe(true);
+        expect(isSafeWebUrl('https://developer.mozilla.org/en-US/docs?q=1#hash')).toBe(true);
+        expect(isSafeWebUrl('about:blank')).toBe(true);
+        expect(isSafeWebUrl('about:newtab')).toBe(true);
+        expect(isSafeWebUrl('ABOUT:BLANK')).toBe(true);
+      });
+
+      it('rejects dangerous schemes, internal browser URLs, and control-char injections', () => {
+        const rejectedUrls = [
+          'javascript:alert(1)',
+          'data:text/html,<script>alert(1)</script>',
+          'data:image/svg+xml,<svg onload="alert(1)"/>',
+          'file:///etc/passwd',
+          'chrome://settings',
+          'resource://gre/modules/AppConstants.sys.mjs',
+          'about:config',
+          'moz-extension://1234-5678/popup.html',
+          'java\tscript:alert(1)',
+          'java\nscript:alert(1)',
+          '\u0000javascript:alert(1)',
+          '',
+        ];
+
+        for (const url of rejectedUrls) {
+          expect(isSafeWebUrl(url)).toBe(false);
+        }
+        expect(isSafeWebUrl(undefined)).toBe(false);
+      });
+    });
+
+    describe('Prototype Pollution Guard on Last Active Tab', () => {
+      it('ignores reserved prototype keys in setLastActiveTab and getLastActiveTab without polluting Object.prototype', async () => {
+        const dangerousKeys = ['__proto__', 'constructor', 'prototype'];
+
+        for (const key of dangerousKeys) {
+          await WorkspaceManager.setLastActiveTab(key, 'evil-uuid', 'https://evil.example', 999);
+          expect(await WorkspaceManager.getLastActiveTab(key)).toBeNull();
+        }
+
+        expect(localStorageData.last_active_tab_map).toBeUndefined();
+        expect((Object.prototype as any).uuid).toBeUndefined();
+        expect(({} as any).uuid).toBeUndefined();
+      });
+
+      it('filters reserved keys when reading a tampered last_active_tab_map from storage', async () => {
+        localStorageData.last_active_tab_map = JSON.parse(
+          '{"__proto__":{"uuid":"evil-1"},"constructor":{"uuid":"evil-2"},"prototype":{"uuid":"evil-3"},"ws-safe":{"uuid":"safe-uuid","url":"https://example.com"}}'
+        );
+
+        const map = await WorkspaceManager.getLastActiveTabMap();
+        expect(Object.hasOwn(map, '__proto__')).toBe(false);
+        expect(Object.hasOwn(map, 'constructor')).toBe(false);
+        expect(Object.hasOwn(map, 'prototype')).toBe(false);
+        expect(map['ws-safe']?.uuid).toBe('safe-uuid');
+      });
+    });
+
+    describe('getWorkspacesAndActiveId', () => {
+      it('returns sorted workspaces and valid activeWorkspaceId using a single storage read', async () => {
+        localStorageData.workspaces = [
+          { id: 'ws-3', name: 'Third', order: 2 },
+          { id: 'ws-1', name: 'First', order: 0 },
+          { id: 'ws-2', name: 'Second', order: 1 },
+        ];
+        localStorageData.active_workspace_id = 'ws-2';
+
+        const getSpy = vi.spyOn((globalThis as any).browser.storage.local, 'get');
+
+        const result = await WorkspaceManager.getWorkspacesAndActiveId();
+
+        expect(getSpy).toHaveBeenCalledTimes(1);
+        expect(getSpy).toHaveBeenCalledWith(['workspaces', 'active_workspace_id']);
+        expect(result.workspaces.map((w) => w.id)).toEqual(['ws-1', 'ws-2', 'ws-3']);
+        expect(result.activeWorkspaceId).toBe('ws-2');
+      });
+
+      it('falls back to the first non-divider, non-archived workspace when active_workspace_id is invalid', async () => {
+        localStorageData.workspaces = [
+          { id: 'div-1', name: 'SECTION', order: 0, isDivider: true },
+          { id: 'arch-1', name: 'Archived', order: 1, isArchived: true },
+          { id: 'ws-valid', name: 'Valid', order: 2 },
+        ];
+        localStorageData.active_workspace_id = 'div-1';
+
+        const getSpy = vi.spyOn((globalThis as any).browser.storage.local, 'get');
+
+        const result = await WorkspaceManager.getWorkspacesAndActiveId();
+
+        expect(getSpy).toHaveBeenCalledTimes(1);
+        expect(result.activeWorkspaceId).toBe('ws-valid');
+        expect(localStorageData.active_workspace_id).toBe('ws-valid');
+      });
     });
   });
 });

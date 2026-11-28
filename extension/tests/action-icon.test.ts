@@ -34,9 +34,9 @@ describe('Action Icon Unit Tests', () => {
 
   describe('getContrastingTextColor', () => {
     it('returns dark text for bright backgrounds', () => {
-      expect(getContrastingTextColor('#ffffff')).toBe('#131318');
-      expect(getContrastingTextColor('hsla(50, 100%, 50%, 1)')).toBe('#131318');
-      expect(getContrastingTextColor('#ffff00')).toBe('#131318');
+      expect(getContrastingTextColor('#ffffff')).toBe('#141415');
+      expect(getContrastingTextColor('hsla(50, 100%, 50%, 1)')).toBe('#141415');
+      expect(getContrastingTextColor('#ffff00')).toBe('#141415');
     });
 
     it('returns white text for dark backgrounds', () => {

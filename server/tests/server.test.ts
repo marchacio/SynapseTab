@@ -3,8 +3,9 @@ import { FastifyInstance } from 'fastify';
 import RedisMock from 'ioredis-mock';
 import { buildServer } from '../src/index.js';
 import { SyncPayload } from '../src/types.js';
-import { closeRedis, setBackupConfig, saveWorkspaceSnapshot } from '../src/redis.js';
+import { closeRedis, setBackupConfig, saveWorkspaceSnapshot, getBackupIndexKey, getBackupDataKey } from '../src/redis.js';
 import { BackupScheduler } from '../src/backup-scheduler.js';
+import { sanitizeTabUrl, importFromSynapseFormat } from '../src/backup-format.js';
 
 describe('SynapseTab Server Integration Tests', () => {
   let app: FastifyInstance;
@@ -70,7 +71,7 @@ describe('SynapseTab Server Integration Tests', () => {
       const data = response.json();
       expect(data.status).toBe('healthy');
       expect(data.redis).toBe('connected');
-      expect(data.version).toBe('1.5.0');
+      expect(data.version).toBe('1.6.0');
       expect(typeof data.uptime).toBe('number');
     });
   });
@@ -513,7 +514,7 @@ describe('SynapseTab Server Integration Tests', () => {
       expect(detail.snapshot.workspaces.length).toBe(2);
       expect(detail.backup).toBeDefined();
       expect(detail.backup.format).toBe('synapsetab-backup');
-      expect(detail.backup.version).toBe('1.5.0');
+      expect(detail.backup.version).toBe('1.6.0');
       expect(detail.backup.workspaces.length).toBe(2);
     });
 
@@ -544,7 +545,7 @@ describe('SynapseTab Server Integration Tests', () => {
       expect(downloadRes.headers['content-disposition']).toBe(`attachment; filename="synapsetab-backup-${backupId}.json"`);
       const body = downloadRes.json();
       expect(body.format).toBe('synapsetab-backup');
-      expect(body.version).toBe('1.5.0');
+      expect(body.version).toBe('1.6.0');
       expect(body.workspaces.length).toBe(2);
     });
 
@@ -798,7 +799,7 @@ describe('SynapseTab Server Integration Tests', () => {
       const detail = detailRes.json();
       expect(detail.backup).toBeDefined();
       expect(detail.backup.format).toBe('synapsetab-backup');
-      expect(detail.backup.version).toBe('1.5.0');
+      expect(detail.backup.version).toBe('1.6.0');
       expect(detail.backup.workspaces.length).toBe(2);
 
       // Running immediately again without time passing should NOT create another backup
@@ -816,6 +817,180 @@ describe('SynapseTab Server Integration Tests', () => {
       const scheduler = new BackupScheduler(1000);
       const createdCount = await scheduler.runPeriodicCheck();
       expect(createdCount).toBe(0);
+    });
+  });
+
+  describe('Security Hardening & Input Validation', () => {
+    it('rejects malformed Bearer header with extra tokens/spaces with 401', async () => {
+      const extraTokenRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/sync',
+        headers: {
+          Authorization: `Bearer ${validSecret} extra_token`,
+        },
+      });
+      expect(extraTokenRes.statusCode).toBe(401);
+
+      const emptyTokenRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/sync',
+        headers: {
+          Authorization: 'Bearer   ',
+        },
+      });
+      expect(emptyTokenRes.statusCode).toBe(401);
+    });
+
+    it('rejects invalid x-user-id headers with 400 Bad Request', async () => {
+      const invalidIds = ['', '../admin', 'user with spaces', 'bad$user', 'a'.repeat(65)];
+
+      for (const badId of invalidIds) {
+        const res = await app.inject({
+          method: 'GET',
+          url: '/api/v1/sync',
+          headers: {
+            Authorization: `Bearer ${validSecret}`,
+            'X-User-Id': badId,
+          },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json().error).toBe('Bad Request');
+      }
+    });
+
+    it('rejects invalid backupId path parameters with 400 Bad Request', async () => {
+      const invalidBackupIds = ['bad$id', 'invalid id', 'a'.repeat(129)];
+
+      for (const badId of invalidBackupIds) {
+        const encoded = encodeURIComponent(badId);
+        const getRes = await app.inject({
+          method: 'GET',
+          url: `/api/v1/backups/${encoded}`,
+          headers: {
+            Authorization: `Bearer ${validSecret}`,
+          },
+        });
+        expect(getRes.statusCode).toBe(400);
+
+        const downloadRes = await app.inject({
+          method: 'GET',
+          url: `/api/v1/backups/${encoded}/download`,
+          headers: {
+            Authorization: `Bearer ${validSecret}`,
+          },
+        });
+        expect(downloadRes.statusCode).toBe(400);
+
+        const restoreRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/backups/${encoded}/restore`,
+          headers: {
+            Authorization: `Bearer ${validSecret}`,
+          },
+        });
+        expect(restoreRes.statusCode).toBe(400);
+
+        const delRes = await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/backups/${encoded}`,
+          headers: {
+            Authorization: `Bearer ${validSecret}`,
+          },
+        });
+        expect(delRes.statusCode).toBe(400);
+      }
+    });
+
+    it('rejects arbitrary web origins in CORS while allowing moz-extension origins', async () => {
+      const evilRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/health',
+        headers: {
+          Origin: 'https://evil.example.com',
+        },
+      });
+      expect(evilRes.statusCode).toBe(200);
+      expect(evilRes.headers['access-control-allow-origin']).toBeUndefined();
+
+      const evilPreflight = await app.inject({
+        method: 'OPTIONS',
+        url: '/api/v1/sync',
+        headers: {
+          Origin: 'https://evil.example.com',
+          'Access-Control-Request-Method': 'GET',
+        },
+      });
+      expect(evilPreflight.headers['access-control-allow-origin']).toBeUndefined();
+
+      const extRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/health',
+        headers: {
+          Origin: 'moz-extension://12345678-1234-1234-1234-1234567890ab',
+        },
+      });
+      expect(extRes.statusCode).toBe(200);
+      expect(extRes.headers['access-control-allow-origin']).toBe(
+        'moz-extension://12345678-1234-1234-1234-1234567890ab'
+      );
+    });
+
+    it('sanitizes tab URLs fail-closed and blocks dangerous workspace IDs on import', () => {
+      expect(sanitizeTabUrl('https://example.com/path?a=1')).toBe('https://example.com/path?a=1');
+      expect(sanitizeTabUrl('http://localhost:8080')).toBe('http://localhost:8080');
+      expect(sanitizeTabUrl('  about:blank \u0000\u0007 ')).toBe('about:blank');
+      expect(sanitizeTabUrl('about:newtab')).toBe('about:newtab');
+
+      expect(sanitizeTabUrl('javascript:alert(1)')).toBe('about:blank');
+      expect(sanitizeTabUrl('java\u0000script:alert(1)')).toBe('about:blank');
+      expect(sanitizeTabUrl('data:text/html,<script>alert(1)</script>')).toBe('about:blank');
+      expect(sanitizeTabUrl('file:///etc/passwd')).toBe('about:blank');
+      expect(sanitizeTabUrl('moz-extension://abc/page.html')).toBe('about:blank');
+      expect(sanitizeTabUrl('about:config')).toBe('about:blank');
+      expect(sanitizeTabUrl('vbscript:msgbox(1)')).toBe('about:blank');
+      expect(sanitizeTabUrl('not a valid url')).toBe('about:blank');
+
+      const imported = importFromSynapseFormat({
+        format: 'synapsetab-backup',
+        version: '1.6.0',
+        workspaces: [
+          { id: '__proto__', name: 'P1', tabs: [] },
+          { id: 'constructor', name: 'P2', tabs: [] },
+          { id: 'prototype', name: 'P3', tabs: [] },
+        ],
+      });
+      expect(imported.workspaces.map((w) => w.id)).toEqual(['ws-1', 'ws-2', 'ws-3']);
+    });
+
+    it('listBackups falls back cleanly for legacy backups without metaKey hash entries', async () => {
+      const legacyId = 'bk_legacy_150';
+      const legacyRecord = {
+        id: legacyId,
+        timestamp: 1700000000000,
+        reason: 'manual' as const,
+        workspaces_count: 1,
+        tabs_count: 1,
+        client_id: 'legacy-client',
+        snapshot: samplePayload,
+      };
+
+      await mockRedis.set(getBackupDataKey('legacy-user', legacyId), JSON.stringify(legacyRecord));
+      await mockRedis.zadd(getBackupIndexKey('legacy-user'), legacyRecord.timestamp, legacyId);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/backups',
+        headers: {
+          Authorization: `Bearer ${validSecret}`,
+          'X-User-Id': 'legacy-user',
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.backups).toHaveLength(1);
+      expect(body.backups[0].id).toBe(legacyId);
+      expect(body.backups[0].client_id).toBe('legacy-client');
+      expect(body.backups[0].size_bytes).toBeGreaterThan(0);
     });
   });
 });

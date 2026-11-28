@@ -3,6 +3,9 @@ import { WorkspaceManager, StoredWorkspace } from './workspaces.js';
 export const ROOT_MENU_ID = 'synapse-tab-move-root';
 export const WORKSPACE_MENU_PREFIX = 'synapse-move-to-';
 
+const HSL_COLOR_REGEX = /hsla?\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)%\s*,\s*([+-]?\d+(?:\.\d+)?)%/;
+const RGB_COLOR_REGEX = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/;
+
 /**
  * Maps any CSS color representation (HSL, HSLA, RGB, RGBA, Hex, named) to a vibrant circle emoji.
  */
@@ -11,7 +14,7 @@ export function getColorBullet(colorStr?: string): string {
   const c = colorStr.toLowerCase().trim();
 
   // 1. HSL / HSLA parsing
-  const hslMatch = c.match(/hsla?\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)%\s*,\s*([+-]?\d+(?:\.\d+)?)%/);
+  const hslMatch = c.match(HSL_COLOR_REGEX);
   if (hslMatch) {
     let h = parseFloat(hslMatch[1]) % 360;
     if (h < 0) h += 360;
@@ -37,7 +40,7 @@ export function getColorBullet(colorStr?: string): string {
   }
 
   // 2. RGB / RGBA parsing
-  const rgbMatch = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  const rgbMatch = c.match(RGB_COLOR_REGEX);
   if (rgbMatch) {
     const r = parseInt(rgbMatch[1], 10);
     const g = parseInt(rgbMatch[2], 10);
@@ -122,11 +125,12 @@ function rgbToBullet(r: number, g: number, b: number): string {
 export function formatWorkspaceMenuTitle(ws: StoredWorkspace, isCurrent: boolean = false): string {
   let prefix = '';
   const customType = ws.customType || (ws.icon ? 'emoji' : ws.color ? 'color' : 'default');
+  const safeName = ws.name || '';
 
   if (customType === 'emoji') {
     prefix = `${ws.customValue || ws.icon || '🚀'} `;
   } else if (customType === 'text') {
-    const tag = (ws.customValue || ws.name.slice(0, 3) || 'WS').slice(0, 3).toUpperCase();
+    const tag = (ws.customValue || safeName.slice(0, 3) || 'WS').slice(0, 3).toUpperCase();
     prefix = ws.color ? `${getColorBullet(ws.color)} [${tag}] ` : `[${tag}] `;
   } else if (customType === 'color') {
     prefix = ws.icon ? `${getColorBullet(ws.color)} ${ws.icon} ` : `${getColorBullet(ws.color)} `;
@@ -140,7 +144,7 @@ export function formatWorkspaceMenuTitle(ws: StoredWorkspace, isCurrent: boolean
     }
   }
 
-  const baseTitle = `${prefix}${ws.name}`;
+  const baseTitle = `${prefix}${safeName}`;
   return isCurrent ? `${baseTitle} (current)` : baseTitle;
 }
 
@@ -155,6 +159,7 @@ export function isTabMovableToWorkspace(tab?: { pinned?: boolean } | null): bool
 
 let isUpdatingMenus = false;
 let pendingUpdate = false;
+let menuRebuildTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Rebuilds context menu items for moving tabs to workspaces.
@@ -167,8 +172,8 @@ export async function setupContextMenus(): Promise<void> {
   isUpdatingMenus = true;
   try {
     await browser.menus.removeAll();
-    const storedWorkspaces = await WorkspaceManager.getStoredWorkspaces();
-    const activeWsId = await WorkspaceManager.getActiveWorkspaceId();
+    const { workspaces: storedWorkspaces, activeWorkspaceId: activeWsId } =
+      await WorkspaceManager.getWorkspacesAndActiveId();
 
     browser.menus.create({
       id: ROOT_MENU_ID,
@@ -323,7 +328,8 @@ export function initContextMenus(onTabMoved?: () => void): void {
         }
       }
 
-      const activeWsId = await WorkspaceManager.getActiveWorkspaceId();
+      const { workspaces: storedWorkspaces, activeWorkspaceId: activeWsId } =
+        await WorkspaceManager.getWorkspacesAndActiveId();
       const currentWsId = await WorkspaceManager.getTabWorkspaceId(targetTab.id, activeWsId);
 
       if (instanceId !== currentMenuInstance) return;
@@ -339,9 +345,6 @@ export function initContextMenus(onTabMoved?: () => void): void {
           title: rootTitle,
         }),
       ];
-
-      const storedWorkspaces = await WorkspaceManager.getStoredWorkspaces();
-      if (instanceId !== currentMenuInstance) return;
 
       for (const ws of storedWorkspaces) {
         if (ws.isDivider || ws.isArchived) continue;
@@ -377,10 +380,16 @@ export function initContextMenus(onTabMoved?: () => void): void {
     }
   });
 
-  // 4. Rebuild context menus when stored workspaces change or active workspace switches
+  // 4. Rebuild context menus (debounced 80ms) when stored workspaces change or active workspace switches
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && (changes.workspaces || changes.active_workspace_id)) {
-      setupContextMenus();
+      if (menuRebuildTimer) {
+        clearTimeout(menuRebuildTimer);
+      }
+      menuRebuildTimer = setTimeout(() => {
+        menuRebuildTimer = null;
+        setupContextMenus();
+      }, 80);
     }
   });
 

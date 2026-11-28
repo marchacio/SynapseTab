@@ -1,5 +1,11 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { SyncPayloadSchema, BackupConfigSchema } from './schema.js';
+import {
+  SyncPayloadSchema,
+  BackupConfigSchema,
+  isValidUserId,
+  isValidBackupId,
+} from './schema.js';
 import {
   SyncPayload,
   HealthResponse,
@@ -24,11 +30,55 @@ import {
 import { config } from './config.js';
 import { exportToSynapseFormat, importFromSynapseFormat } from './backup-format.js';
 
+const APP_VERSION = '1.6.0';
+
+function safeCompareSecret(provided: string, expected: string): boolean {
+  const providedHash = createHash('sha256').update(provided).digest();
+  const expectedHash = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(providedHash, expectedHash);
+}
+
+function resolveUserId(request: FastifyRequest, reply: FastifyReply): string | null {
+  const rawUserId = request.headers['x-user-id'];
+  if (rawUserId === undefined) {
+    return config.defaultUserId;
+  }
+  if (!isValidUserId(rawUserId)) {
+    reply.status(400).send({
+      error: 'Bad Request',
+      message: 'Invalid x-user-id header',
+    });
+    return null;
+  }
+  return rawUserId;
+}
+
+function validateBackupId(id: string, reply: FastifyReply): boolean {
+  if (!isValidBackupId(id)) {
+    reply.status(400).send({
+      error: 'Bad Request',
+      message: 'Invalid backup id parameter',
+    });
+    return false;
+  }
+  return true;
+}
+
+function synthesizeBackupExport(record: BackupRecord) {
+  if (record.backup) {
+    return record.backup;
+  }
+  const pinnedTabs: TabItem[] = record.snapshot.workspaces.flatMap((w) =>
+    (w.tabs || []).filter((t) => t.pinned)
+  );
+  return exportToSynapseFormat(record.snapshot.workspaces, pinnedTabs, APP_VERSION);
+}
+
 export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
   // Authentication preHandler hook for sync and backup routes
   const authenticateBearer = async (request: FastifyRequest, reply: FastifyReply) => {
     const authHeader = request.headers.authorization;
-    if (!authHeader) {
+    if (!authHeader || typeof authHeader !== 'string') {
       reply.status(401).send({
         error: 'Unauthorized',
         message: 'Missing Authorization header',
@@ -36,8 +86,8 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       return;
     }
 
-    const [scheme, token] = authHeader.split(' ');
-    if (scheme !== 'Bearer' || !token) {
+    const parts = authHeader.trim().split(/\s+/);
+    if (parts.length !== 2 || parts[0] !== 'Bearer' || !parts[1]) {
       reply.status(401).send({
         error: 'Unauthorized',
         message: 'Invalid Authorization header format. Expected Bearer <token>',
@@ -45,7 +95,7 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       return;
     }
 
-    if (token !== config.syncSecret) {
+    if (!safeCompareSecret(parts[1], config.syncSecret)) {
       reply.status(401).send({
         error: 'Unauthorized',
         message: 'Invalid sync secret',
@@ -62,7 +112,7 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       redis: isRedisConnected ? 'connected' : 'disconnected',
       uptime: Math.floor(process.uptime()),
       timestamp: Math.floor(Date.now() / 1000),
-      version: '1.5.0',
+      version: APP_VERSION,
     };
 
     if (!isRedisConnected) {
@@ -82,9 +132,10 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       },
     },
     async (request, reply) => {
-      const payload = request.body;
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
 
+      const payload = request.body;
       await saveWorkspaceSnapshot(userId, payload);
 
       const response: SyncResponse = {
@@ -104,7 +155,9 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const snapshot = await getWorkspaceSnapshot(userId);
 
       if (!snapshot) {
@@ -125,7 +178,9 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const deleted = await deleteWorkspaceSnapshot(userId);
 
       return reply.status(200).send({
@@ -143,9 +198,13 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
-      const backups = await listBackups(userId);
-      const userConfig = await getBackupConfig(userId);
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
+      const [backups, userConfig] = await Promise.all([
+        listBackups(userId),
+        getBackupConfig(userId),
+      ]);
 
       const response: BackupListResponse = {
         backups,
@@ -163,7 +222,9 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const snapshot = await getWorkspaceSnapshot(userId);
 
       if (!snapshot) {
@@ -180,11 +241,7 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
         0
       );
 
-      const pinnedTabs: TabItem[] = snapshot.workspaces.flatMap((w) =>
-        (w.tabs || []).filter((t) => t.pinned)
-      );
-      const backupJson = exportToSynapseFormat(snapshot.workspaces, pinnedTabs, '1.5.0');
-
+      // Persist only snapshot in Redis to avoid duplicating workspace data
       const record: BackupRecord = {
         id: backupId,
         timestamp: Date.now(),
@@ -193,12 +250,14 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
         tabs_count: totalTabs,
         client_id: snapshot.client_id,
         snapshot,
-        backup: backupJson,
       };
 
       await saveBackup(userId, record, userConfig.retentionCopies);
 
-      return reply.status(201).send(record);
+      return reply.status(201).send({
+        ...record,
+        backup: synthesizeBackupExport(record),
+      });
     }
   );
 
@@ -209,8 +268,12 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const { id } = request.params;
+      if (!validateBackupId(id, reply)) return;
+
       const backup = await getBackup(userId, id);
 
       if (!backup) {
@@ -220,7 +283,10 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
         });
       }
 
-      return reply.status(200).send(backup);
+      return reply.status(200).send({
+        ...backup,
+        backup: synthesizeBackupExport(backup),
+      });
     }
   );
 
@@ -231,8 +297,12 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const { id } = request.params;
+      if (!validateBackupId(id, reply)) return;
+
       const backup = await getBackup(userId, id);
 
       if (!backup) {
@@ -242,16 +312,11 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
         });
       }
 
-      const backupData =
-        backup.backup ||
-        exportToSynapseFormat(
-          backup.snapshot.workspaces,
-          backup.snapshot.workspaces.flatMap((w) => (w.tabs || []).filter((t) => t.pinned)),
-          '1.5.0'
-        );
+      const backupData = synthesizeBackupExport(backup);
+      const safeFilename = `synapsetab-backup-${id.replace(/[^a-zA-Z0-9._-]/g, '_')}.json`;
 
       reply.header('Content-Type', 'application/json; charset=utf-8');
-      reply.header('Content-Disposition', `attachment; filename="synapsetab-backup-${id}.json"`);
+      reply.header('Content-Disposition', `attachment; filename="${safeFilename}"`);
       return reply.status(200).send(backupData);
     }
   );
@@ -263,8 +328,12 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const { id } = request.params;
+      if (!validateBackupId(id, reply)) return;
+
       const backup = await getBackup(userId, id);
 
       if (!backup) {
@@ -297,7 +366,7 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
         status: 'ok',
         message: `Backup ${id} restored successfully`,
         restored_snapshot: restoredPayload,
-        backup: backup.backup,
+        backup: synthesizeBackupExport(backup),
       });
     }
   );
@@ -309,8 +378,11 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const { id } = request.params;
+      if (!validateBackupId(id, reply)) return;
 
       const deleted = await deleteBackup(userId, id);
       if (!deleted) {
@@ -334,7 +406,9 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       preHandler: [authenticateBearer],
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
+
       const userConfig = await getBackupConfig(userId);
       return reply.status(200).send(userConfig);
     }
@@ -350,9 +424,10 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
       },
     },
     async (request, reply) => {
-      const userId = (request.headers['x-user-id'] as string) || config.defaultUserId;
-      const newConfig = request.body;
+      const userId = resolveUserId(request, reply);
+      if (!userId) return;
 
+      const newConfig = request.body;
       await setBackupConfig(userId, newConfig);
 
       return reply.status(200).send({
