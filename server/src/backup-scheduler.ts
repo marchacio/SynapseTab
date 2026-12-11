@@ -7,7 +7,7 @@ import {
 } from './redis.js';
 import { BackupRecord, BackupFrequency } from './types.js';
 
-export const APP_VERSION = '1.7.0';
+export const APP_VERSION = '1.7.1';
 
 export const INTERVAL_DURATIONS_MS: Record<Exclude<BackupFrequency, 'disabled'>, number> = {
   hourly: 60 * 60 * 1000,

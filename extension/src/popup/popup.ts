@@ -262,7 +262,7 @@ const syncConfirmSecondaryBtn = document.getElementById('syncConfirmSecondaryBtn
 const syncConfirmPrimaryBtn = document.getElementById('syncConfirmPrimaryBtn') as HTMLButtonElement | null;
 
 function syncManifestVersion(): void {
-  let version = '1.7.0';
+  let version = '1.7.1';
   try {
     const manifest = browser.runtime.getManifest();
     if (manifest?.version) {
@@ -716,12 +716,17 @@ function renderSyncStatus(status: SyncStatus): void {
   } else if (isManual) {
     if (status.hasLocalChanges) {
       statusBadge.className = 'status-badge manual-unpushed';
-      statusLabel.textContent = 'Manual · Unpushed';
+      statusLabel.textContent = 'Unpushed';
       pushNowBtn.classList.add('has-unpushed');
       pushNowBtn.title = 'Push local changes now (unpushed changes)';
     } else {
-      statusBadge.className = 'status-badge manual';
-      statusLabel.textContent = 'Manual';
+      if (status.lastSyncTime) {
+        statusBadge.className = 'status-badge synced';
+        statusLabel.textContent = 'Synced';
+      } else {
+        statusBadge.className = 'status-badge idle';
+        statusLabel.textContent = 'Ready';
+      }
       pushNowBtn.classList.remove('has-unpushed');
       pushNowBtn.title = 'Push changes now';
     }
@@ -743,14 +748,8 @@ function renderSyncStatus(status: SyncStatus): void {
     }
   }
 
-  if (isManual) {
-    if (status.hasLocalChanges) {
-      lastSyncedText.textContent = 'Manual mode · Unpushed changes';
-    } else if (status.lastSyncTime) {
-      lastSyncedText.textContent = `Manual mode · Last sync ${formatRelativeTime(status.lastSyncTime)}`;
-    } else {
-      lastSyncedText.textContent = 'Manual mode · Not yet synced';
-    }
+  if (isManual && status.hasLocalChanges) {
+    lastSyncedText.textContent = 'Unpushed changes';
   } else if (status.lastSyncTime) {
     lastSyncedText.textContent = `Synced ${formatRelativeTime(status.lastSyncTime)}`;
   } else {
