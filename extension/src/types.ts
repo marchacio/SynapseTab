@@ -80,14 +80,71 @@ export interface SynapseSettings {
   userId?: string;
   pollIntervalSeconds: number;
   debounceDelayMs?: number;
+  autoSync?: boolean;
 }
 
-export type SyncState = 'idle' | 'pending' | 'syncing' | 'synced' | 'error';
+export type SyncState = 'idle' | 'pending' | 'syncing' | 'synced' | 'error' | 'manual';
 
 export interface SyncStatus {
   state: SyncState;
   lastSyncTime: number | null;
   errorMessage: string | null;
+  autoSync?: boolean;
+  hasLocalChanges?: boolean;
+}
+
+export interface LocalVersionState {
+  version: number;
+  updatedAt: number;
+  hasLocalChanges: boolean;
+  initialSyncCompleted?: boolean;
+  lastSyncedVersion?: number;
+}
+
+export interface PullNowResponse {
+  pulled: boolean;
+  needsConfirmation?: boolean;
+  remoteVersion?: number;
+  localVersion?: number;
+  lastSyncedVersion?: number;
+  remoteUpdatedAt?: number;
+  message: string;
+  status?: SyncStatus;
+  error?: string;
+}
+
+export interface PushNowResponse {
+  pushed: boolean;
+  needsConfirmation?: boolean;
+  remoteVersion?: number;
+  localVersion?: number;
+  lastSyncedVersion?: number;
+  remoteUpdatedAt?: number;
+  message?: string;
+  status?: SyncStatus;
+  state?: SyncState;
+  lastSyncTime?: number | null;
+  errorMessage?: string | null;
+  autoSync?: boolean;
+  hasLocalChanges?: boolean;
+  error?: string;
+}
+
+export type AutoSyncConflictResolution = 'push' | 'pull';
+
+export interface SetAutoSyncResponse {
+  success: boolean;
+  autoSync: boolean;
+  needsConfirmation?: boolean;
+  conflict?: boolean;
+  actionTaken?: 'push' | 'pull' | 'none' | 'manual';
+  remoteVersion?: number;
+  localVersion?: number;
+  lastSyncedVersion?: number;
+  remoteUpdatedAt?: number;
+  status?: SyncStatus;
+  message?: string;
+  error?: string;
 }
 
 export type BackupFrequency = 'hourly' | 'daily' | 'weekly' | 'monthly' | 'disabled';
@@ -130,12 +187,7 @@ export interface DebugLogEntry {
 
 export interface DebugDiagnostics {
   status: SyncStatus;
-  localVersionState: {
-    version: number;
-    updatedAt: number;
-    hasLocalChanges: boolean;
-    initialSyncCompleted?: boolean;
-  };
+  localVersionState: LocalVersionState;
   settings: SynapseSettings;
   activeWorkspaceId: string;
   workspacesCount: number;

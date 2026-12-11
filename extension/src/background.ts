@@ -11,8 +11,32 @@ import { exportToStgFormat, importFromStgFormat } from './stg-adapter.js';
 import { exportToSynapseFormat, importFromSynapseFormat, sanitizeTabUrl } from './backup-format.js';
 import { initContextMenus, setupContextMenus } from './menus.js';
 import { updateActionIcon } from './action-icon.js';
-import { determineSyncAction, isNonSyncUrl, evaluateSessionMissingTabs, LocalTabSummary } from './sync-action.js';
-import { SynapseSettings, SyncStatus, SyncPayload, TabItem, Workspace, DebugLogLevel, DebugLogEntry, DebugDiagnostics } from './types.js';
+import {
+  determineSyncAction,
+  isNonSyncUrl,
+  evaluateSessionMissingTabs,
+  LocalTabSummary,
+  resolveLastSyncedVersion,
+  computeNextPushVersion,
+  evaluateManualPull,
+  evaluateManualPush,
+  evaluateEnableAutoSync,
+} from './sync-action.js';
+import {
+  SynapseSettings,
+  SyncStatus,
+  SyncPayload,
+  TabItem,
+  Workspace,
+  DebugLogLevel,
+  DebugLogEntry,
+  DebugDiagnostics,
+  LocalVersionState,
+  PullNowResponse,
+  PushNowResponse,
+  SetAutoSyncResponse,
+  AutoSyncConflictResolution,
+} from './types.js';
 
 export const DEFAULT_DEBOUNCE_DELAY_MS = 3000;
 const DEFAULT_SETTINGS: SynapseSettings = {
@@ -22,6 +46,7 @@ const DEFAULT_SETTINGS: SynapseSettings = {
   clientId: `firefox-${crypto.randomUUID().slice(0, 8)}`,
   pollIntervalSeconds: 15,
   debounceDelayMs: DEFAULT_DEBOUNCE_DELAY_MS,
+  autoSync: true,
 };
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -91,6 +116,8 @@ let currentStatus: SyncStatus = {
   state: 'idle',
   lastSyncTime: null,
   errorMessage: null,
+  autoSync: true,
+  hasLocalChanges: false,
 };
 
 const MAX_DEBUG_LOGS = 250;
@@ -256,15 +283,20 @@ async function getDebugDiagnostics(): Promise<DebugDiagnostics> {
   };
 }
 
-interface LocalVersionState {
-  version: number;
-  updatedAt: number;
-  hasLocalChanges: boolean;
-  initialSyncCompleted?: boolean;
-}
-
 let cachedSettings: SynapseSettings | null = null;
 let cachedLocalVersionState: LocalVersionState | null = null;
+
+function isAutoSyncEnabled(settings: SynapseSettings): boolean {
+  return settings.autoSync !== false;
+}
+
+async function saveAutoSyncSetting(enabled: boolean): Promise<SynapseSettings> {
+  const current = await loadSettings();
+  const updated: SynapseSettings = { ...current, autoSync: enabled };
+  cachedSettings = updated;
+  await browser.storage.local.set({ settings: updated });
+  return updated;
+}
 
 async function getLocalVersionState(): Promise<LocalVersionState> {
   if (cachedLocalVersionState) {
@@ -273,13 +305,20 @@ async function getLocalVersionState(): Promise<LocalVersionState> {
   const data = await browser.storage.local.get(['local_version_state']);
   if (data.local_version_state) {
     const existing = data.local_version_state;
+    const version = existing.version ?? 0;
+    const hasLocalChanges = Boolean(existing.hasLocalChanges);
     const normalized: LocalVersionState = {
-      version: existing.version ?? 0,
+      version,
       updatedAt: existing.updatedAt ?? 0,
-      hasLocalChanges: Boolean(existing.hasLocalChanges),
+      hasLocalChanges,
       initialSyncCompleted: existing.initialSyncCompleted ?? (
-        (existing.version ?? 0) > 0 || (existing.updatedAt ?? 0) > 0
+        version > 0 || (existing.updatedAt ?? 0) > 0
       ),
+      lastSyncedVersion: resolveLastSyncedVersion({
+        version,
+        hasLocalChanges,
+        lastSyncedVersion: existing.lastSyncedVersion,
+      }),
     };
     cachedLocalVersionState = normalized;
     return { ...normalized };
@@ -289,6 +328,7 @@ async function getLocalVersionState(): Promise<LocalVersionState> {
     updatedAt: 0,
     hasLocalChanges: false,
     initialSyncCompleted: false,
+    lastSyncedVersion: 0,
   };
   cachedLocalVersionState = initial;
   await browser.storage.local.set({ local_version_state: initial });
@@ -297,7 +337,15 @@ async function getLocalVersionState(): Promise<LocalVersionState> {
 
 async function setLocalVersionState(state: Partial<LocalVersionState>): Promise<void> {
   const current = await getLocalVersionState();
-  const updated: LocalVersionState = { ...current, ...state };
+  const merged: LocalVersionState = { ...current, ...state };
+  const updated: LocalVersionState = {
+    ...merged,
+    lastSyncedVersion: resolveLastSyncedVersion({
+      version: merged.version,
+      hasLocalChanges: merged.hasLocalChanges,
+      lastSyncedVersion: state.lastSyncedVersion !== undefined ? state.lastSyncedVersion : merged.lastSyncedVersion,
+    }),
+  };
   cachedLocalVersionState = updated;
   await browser.storage.local.set({ local_version_state: updated });
 }
@@ -318,6 +366,7 @@ async function loadSettings(): Promise<SynapseSettings> {
       debounceDelayMs: typeof data.settings.debounceDelayMs === 'number' && data.settings.debounceDelayMs >= 100
         ? data.settings.debounceDelayMs
         : DEFAULT_DEBOUNCE_DELAY_MS,
+      autoSync: data.settings.autoSync !== false,
     };
     cachedSettings = normalized;
     return { ...normalized };
@@ -331,7 +380,18 @@ async function loadSettings(): Promise<SynapseSettings> {
  * Updates internal sync status and informs popup.
  */
 async function updateStatus(statusUpdate: Partial<SyncStatus>): Promise<void> {
-  currentStatus = { ...currentStatus, ...statusUpdate };
+  const autoSync = statusUpdate.autoSync ?? currentStatus.autoSync ?? (cachedSettings ? isAutoSyncEnabled(cachedSettings) : true);
+  const hasLocalChanges =
+    statusUpdate.hasLocalChanges ??
+    currentStatus.hasLocalChanges ??
+    (cachedLocalVersionState ? cachedLocalVersionState.hasLocalChanges : false);
+
+  currentStatus = {
+    ...currentStatus,
+    ...statusUpdate,
+    autoSync,
+    hasLocalChanges,
+  };
   await browser.storage.local.set({ sync_status: currentStatus });
 }
 
@@ -357,10 +417,27 @@ async function recordLocalChange(): Promise<number> {
 
 /**
  * Emits local state to the backend after the configured debounce delay.
- * Sets status to 'pending' while waiting for debounce.
+ * In Manual Sync mode, records local changes without scheduling a push.
+ * Sets status to 'pending' while waiting for debounce in Auto-Sync mode.
  */
 async function triggerPushSync(): Promise<void> {
   if (remoteDiffLockCount > 0 || !hasCompletedInitialPull) {
+    return;
+  }
+
+  const settings = await loadSettings();
+  if (!isAutoSyncEnabled(settings)) {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    await recordLocalChange();
+    await updateStatus({
+      state: 'manual',
+      autoSync: false,
+      hasLocalChanges: true,
+      errorMessage: null,
+    });
     return;
   }
 
@@ -369,14 +446,18 @@ async function triggerPushSync(): Promise<void> {
 
   if (!alreadyPending) {
     await recordLocalChange();
-    await updateStatus({ state: 'pending', errorMessage: null });
+    await updateStatus({
+      state: 'pending',
+      autoSync: true,
+      hasLocalChanges: true,
+      errorMessage: null,
+    });
   }
 
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
 
-  const settings = await loadSettings();
   const delay = typeof settings.debounceDelayMs === 'number' && settings.debounceDelayMs >= 100
     ? settings.debounceDelayMs
     : DEFAULT_DEBOUNCE_DELAY_MS;
@@ -388,25 +469,60 @@ async function triggerPushSync(): Promise<void> {
 }
 
 /**
+ * Pushes immediately in Auto-Sync mode, or marks local changes in Manual Sync mode.
+ */
+async function maybeAutoPush(): Promise<void> {
+  const settings = await loadSettings();
+  if (!isAutoSyncEnabled(settings)) {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    await updateStatus({
+      state: 'manual',
+      autoSync: false,
+      hasLocalChanges: true,
+      errorMessage: null,
+    });
+    return;
+  }
+  await pushSync();
+}
+
+/**
  * Executes local state push to backend (single-flight queued via pushSync).
  */
-async function executePushSync(forceIncrement = false): Promise<void> {
+async function executePushSync(forceIncrement = false, explicitTargetVersion?: number): Promise<void> {
   if (remoteDiffLockCount > 0) return;
 
   let versionToPush = 1;
   let updatedAtToPush = Math.floor(Date.now() / 1000);
 
   try {
-    await updateStatus({ state: 'syncing', errorMessage: null });
     const [settings, versionState] = await Promise.all([
       loadSettings(),
       getLocalVersionState(),
     ]);
+    const autoSyncEnabled = isAutoSyncEnabled(settings);
+
+    await updateStatus({
+      state: 'syncing',
+      autoSync: autoSyncEnabled,
+      errorMessage: null,
+    });
 
     versionToPush = versionState.version;
     updatedAtToPush = versionState.updatedAt || Math.floor(Date.now() / 1000);
 
-    if (forceIncrement) {
+    if (typeof explicitTargetVersion === 'number' && Number.isFinite(explicitTargetVersion) && explicitTargetVersion >= 1) {
+      versionToPush = explicitTargetVersion;
+      updatedAtToPush = Math.floor(Date.now() / 1000);
+      await setLocalVersionState({
+        version: versionToPush,
+        updatedAt: updatedAtToPush,
+        hasLocalChanges: true,
+      });
+    } else if (forceIncrement) {
       versionToPush = versionState.version + 1;
       updatedAtToPush = Math.floor(Date.now() / 1000);
       await setLocalVersionState({
@@ -434,7 +550,11 @@ async function executePushSync(forceIncrement = false): Promise<void> {
     if (totalTabs === 0) {
       console.warn('[SynapseTab] Aborting pushSync: total tab count across all workspaces is 0. Window is closing or empty.');
       addDebugLog('warn', 'sync', 'Aborted pushSync: total tab count across all workspaces is 0 (window closing or empty).');
-      await updateStatus({ state: 'idle', errorMessage: null });
+      await updateStatus({
+        state: autoSyncEnabled ? 'idle' : 'manual',
+        autoSync: autoSyncEnabled,
+        errorMessage: null,
+      });
       return;
     }
 
@@ -447,10 +567,13 @@ async function executePushSync(forceIncrement = false): Promise<void> {
       updatedAt: confirmedUpdatedAt,
       hasLocalChanges: false,
       initialSyncCompleted: true,
+      lastSyncedVersion: confirmedVersion,
     });
 
     await updateStatus({
-      state: 'synced',
+      state: autoSyncEnabled ? 'synced' : 'manual',
+      autoSync: autoSyncEnabled,
+      hasLocalChanges: false,
       lastSyncTime: Date.now(),
       errorMessage: null,
     });
@@ -465,9 +588,12 @@ async function executePushSync(forceIncrement = false): Promise<void> {
       updatedAt: updatedAtToPush,
       hasLocalChanges: true,
     });
+    const settings = await loadSettings().catch(() => null);
     addDebugLog('error', 'push', `Push sync failed: ${err?.message || String(err)}`);
     await updateStatus({
       state: 'error',
+      autoSync: settings ? isAutoSyncEnabled(settings) : currentStatus.autoSync,
+      hasLocalChanges: true,
       errorMessage: err?.message || 'Push sync failed',
     });
   }
@@ -476,8 +602,8 @@ async function executePushSync(forceIncrement = false): Promise<void> {
 /**
  * Queued pushSync wrapper ensuring serialized execution.
  */
-function pushSync(forceIncrement = false): Promise<void> {
-  return enqueueSyncOperation(() => executePushSync(forceIncrement));
+function pushSync(forceIncrement = false, explicitTargetVersion?: number): Promise<void> {
+  return enqueueSyncOperation(() => executePushSync(forceIncrement, explicitTargetVersion));
 }
 
 /**
@@ -488,6 +614,7 @@ async function executePullSync(_isInitial: boolean = false, preloadedRemoteState
 
   try {
     const settings = await loadSettings();
+    const autoSyncEnabled = isAutoSyncEnabled(settings);
     const remoteState = preloadedRemoteState ?? (await SynapseApiClient.fetchRemoteState(settings));
 
     if (!remoteState) {
@@ -524,16 +651,20 @@ async function executePullSync(_isInitial: boolean = false, preloadedRemoteState
       }
     }
 
+    const pulledVersion = remoteState.version ?? 1;
     // Update local version tracking to match pulled remote state
     await setLocalVersionState({
-      version: remoteState.version ?? 1,
+      version: pulledVersion,
       updatedAt: remoteState.updated_at,
       hasLocalChanges: false,
       initialSyncCompleted: true,
+      lastSyncedVersion: pulledVersion,
     });
 
     await updateStatus({
-      state: 'synced',
+      state: autoSyncEnabled ? 'synced' : 'manual',
+      autoSync: autoSyncEnabled,
+      hasLocalChanges: false,
       lastSyncTime: Date.now(),
       errorMessage: null,
     });
@@ -545,8 +676,10 @@ async function executePullSync(_isInitial: boolean = false, preloadedRemoteState
     );
   } catch (err: any) {
     addDebugLog('error', 'pull', `Pull sync failed: ${err?.message || String(err)}`);
+    const settings = await loadSettings().catch(() => null);
     await updateStatus({
       state: 'error',
+      autoSync: settings ? isAutoSyncEnabled(settings) : currentStatus.autoSync,
       errorMessage: err?.message || 'Pull sync failed',
     });
     throw err;
@@ -716,8 +849,11 @@ function setupLifecycleListeners(): void {
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
-      await init();
-      await pushSync();
+      const settings = await loadSettings();
+      if (isAutoSyncEnabled(settings)) {
+        await init();
+        await pushSync();
+      }
     }
   });
 
@@ -743,13 +879,17 @@ function setupNetworkListeners(): void {
     target.addEventListener('online', async () => {
       addDebugLog('info', 'network', 'Device connected to network (online event detected).');
       try {
+        const settings = await loadSettings();
+        if (!isAutoSyncEnabled(settings)) {
+          addDebugLog('info', 'network', 'Online event ignored in Manual Sync mode.');
+          return;
+        }
         await init();
         const versionState = await getLocalVersionState();
         if (versionState.hasLocalChanges) {
           addDebugLog('sync', 'network', `Network connection restored with pending local changes (v${versionState.version}). Pushing to server...`);
           await pushSync();
         } else {
-          const settings = await loadSettings();
           const remoteState = await SynapseApiClient.fetchRemoteState(settings);
           if (remoteState && (remoteState.version ?? 0) > versionState.version) {
             addDebugLog('sync', 'network', `Network connection restored: server version (v${remoteState.version}) is newer than local (v${versionState.version}). Pulling...`);
@@ -804,109 +944,331 @@ async function checkLocalSessionMissingTabs(remoteState: SyncPayload | null): Pr
 }
 
 /**
- * Handles the manual "Push changes now" button click:
- * Forces an immediate push of the current local state to the server.
+ * Handles the manual "Push changes now" button click with conflict detection.
  */
-async function handlePushNowButton(): Promise<SyncStatus> {
+async function handlePushNowButton(force = false): Promise<PushNowResponse> {
   try {
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
-    addDebugLog('sync', 'manual', 'Manual push requested: pushing local state to server.');
-    await pushSync(true);
+
+    const [settings, versionState] = await Promise.all([
+      loadSettings(),
+      getLocalVersionState(),
+    ]);
+    const autoSyncEnabled = isAutoSyncEnabled(settings);
+
+    let remoteState: SyncPayload | null = null;
+    try {
+      remoteState = await SynapseApiClient.fetchRemoteState(settings);
+    } catch (fetchErr: any) {
+      const errorMsg = fetchErr?.message || 'Push failed: unable to reach remote server';
+      console.error('[SynapseTab Push Error]', errorMsg);
+      addDebugLog('error', 'manual', `Manual push failed during remote check: ${errorMsg}`);
+      await updateStatus({
+        state: 'error',
+        autoSync: autoSyncEnabled,
+        hasLocalChanges: versionState.hasLocalChanges,
+        errorMessage: errorMsg,
+      });
+      return {
+        pushed: false,
+        error: errorMsg,
+        status: currentStatus,
+        ...currentStatus,
+      };
+    }
+
+    const decision = evaluateManualPush(remoteState, versionState, { force });
+    if (decision.action === 'confirm') {
+      addDebugLog(
+        'warn',
+        'manual',
+        `Manual push conflict detected (remote v${decision.remoteVersion} > lastSynced v${decision.lastSyncedVersion}). Awaiting confirmation.`
+      );
+      return {
+        pushed: false,
+        needsConfirmation: true,
+        remoteVersion: decision.remoteVersion,
+        localVersion: decision.localVersion,
+        lastSyncedVersion: decision.lastSyncedVersion,
+        remoteUpdatedAt: remoteState?.updated_at,
+        message: decision.reason,
+        status: currentStatus,
+      };
+    }
+
+    addDebugLog('sync', 'manual', `Manual push requested: pushing local state to server (v${decision.targetVersion}).`);
+    await pushSync(false, decision.targetVersion);
+
+    if (currentStatus.state === 'error') {
+      return {
+        pushed: false,
+        error: currentStatus.errorMessage || 'Push failed',
+        status: currentStatus,
+        ...currentStatus,
+      };
+    }
+
     hasCompletedInitialPull = true;
-    return currentStatus;
+    return {
+      pushed: true,
+      remoteVersion: decision.remoteVersion,
+      localVersion: decision.targetVersion,
+      lastSyncedVersion: decision.targetVersion,
+      status: currentStatus,
+      ...currentStatus,
+    };
   } catch (err: any) {
     console.error('[SynapseTab Push Error]', err?.message || err);
     addDebugLog('error', 'manual', `Push failed: ${err?.message || String(err)}`);
+    const settings = await loadSettings().catch(() => null);
     await updateStatus({
       state: 'error',
+      autoSync: settings ? isAutoSyncEnabled(settings) : currentStatus.autoSync,
       errorMessage: err?.message || 'Push failed',
     });
-    return currentStatus;
+    return {
+      pushed: false,
+      error: err?.message || 'Push failed',
+      status: currentStatus,
+      ...currentStatus,
+    };
   }
 }
 
 /**
- * Handles the manual "Pull remote changes" button click:
- * Looks for the version on the server:
- * - If server has a newer version, downloads and applies it.
- * - If server version is minor or equal, does nothing.
+ * Handles the manual "Pull remote changes" button click with Manual Sync awareness.
  */
-async function handlePullNowButton(): Promise<{
-  pulled: boolean;
-  remoteVersion?: number;
-  localVersion?: number;
-  message: string;
-}> {
+async function handlePullNowButton(force = false): Promise<PullNowResponse> {
   try {
-    const settings = await loadSettings();
+    const [settings, localState] = await Promise.all([
+      loadSettings(),
+      getLocalVersionState(),
+    ]);
+    const autoSyncEnabled = isAutoSyncEnabled(settings);
     const remoteState = await SynapseApiClient.fetchRemoteState(settings);
 
-    if (!remoteState) {
-      addDebugLog('sync', 'pull', 'Manual pull check: no remote snapshot found on server.');
+    const decision = evaluateManualPull(remoteState, localState, {
+      autoSync: autoSyncEnabled,
+      force,
+    });
+
+    if (decision.action === 'none') {
+      addDebugLog('sync', 'pull', `Manual pull check: ${decision.reason}`);
       return {
         pulled: false,
-        message: 'No workspace snapshot found on remote server.',
+        remoteVersion: decision.remoteVersion,
+        localVersion: decision.localVersion,
+        lastSyncedVersion: decision.lastSyncedVersion,
+        remoteUpdatedAt: remoteState?.updated_at,
+        message: decision.reason,
+        status: currentStatus,
       };
     }
 
-    const localState = await getLocalVersionState();
-    const remoteVersion = remoteState.version ?? 0;
-    const localVersion = localState.version ?? 0;
-
-    let isNewer = false;
-    if (remoteVersion > 0 && localVersion > 0) {
-      isNewer = remoteVersion > localVersion;
-    } else {
-      isNewer = (remoteState.updated_at || 0) > (localState.updatedAt || 0);
-    }
-
-    if (isNewer) {
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-        debounceTimer = null;
-      }
-      addDebugLog(
-        'sync',
-        'pull',
-        `Manual pull: server version (v${remoteVersion}) is newer than local (v${localVersion}). Applying update.`
-      );
-      await updateStatus({ state: 'syncing', errorMessage: null });
-      await pullSync(false, remoteState);
-      hasCompletedInitialPull = true;
-      return {
-        pulled: true,
-        remoteVersion,
-        localVersion,
-        message: `Updated to newer remote version (v${remoteVersion}).`,
-      };
-    } else {
-      addDebugLog(
-        'sync',
-        'pull',
-        `Manual pull check: server version (${remoteVersion}) is minor or equal to local (${localVersion}). Nothing to do.`
-      );
+    if (decision.action === 'confirm') {
+      addDebugLog('warn', 'pull', `Manual pull confirmation required: ${decision.reason}`);
       return {
         pulled: false,
-        remoteVersion,
-        localVersion,
-        message: `Already up to date. Server version (${remoteVersion}) is not newer than local (${localVersion}).`,
+        needsConfirmation: true,
+        remoteVersion: decision.remoteVersion,
+        localVersion: decision.localVersion,
+        lastSyncedVersion: decision.lastSyncedVersion,
+        remoteUpdatedAt: remoteState?.updated_at,
+        message: decision.reason,
+        status: currentStatus,
       };
     }
+
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+
+    addDebugLog(
+      'sync',
+      'pull',
+      `Manual pull: applying remote state (v${decision.remoteVersion}).`
+    );
+    await updateStatus({
+      state: 'syncing',
+      autoSync: autoSyncEnabled,
+      errorMessage: null,
+    });
+    await pullSync(false, remoteState!);
+    hasCompletedInitialPull = true;
+    return {
+      pulled: true,
+      remoteVersion: decision.remoteVersion,
+      localVersion: decision.remoteVersion,
+      lastSyncedVersion: decision.remoteVersion,
+      remoteUpdatedAt: remoteState?.updated_at,
+      message: decision.reason,
+      status: currentStatus,
+    };
   } catch (err: any) {
     console.error('[SynapseTab Pull Error]', err?.message || err);
     addDebugLog('error', 'pull', `Manual pull failed: ${err?.message || String(err)}`);
+    const settings = await loadSettings().catch(() => null);
     await updateStatus({
       state: 'error',
+      autoSync: settings ? isAutoSyncEnabled(settings) : currentStatus.autoSync,
       errorMessage: err?.message || 'Pull failed',
     });
     return {
       pulled: false,
       message: `Pull failed: ${err?.message || String(err)}`,
+      error: err?.message || 'Pull failed',
+      status: currentStatus,
     };
   }
+}
+
+/**
+ * Toggles Auto-Sync mode on or off, performing conflict detection when re-enabling.
+ */
+async function handleSetAutoSync(
+  enabled: boolean,
+  resolution?: AutoSyncConflictResolution
+): Promise<SetAutoSyncResponse> {
+  if (!enabled) {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    await saveAutoSyncSetting(false);
+    const versionState = await getLocalVersionState();
+    await updateStatus({
+      state: 'manual',
+      autoSync: false,
+      hasLocalChanges: versionState.hasLocalChanges,
+      errorMessage: null,
+    });
+    addDebugLog('info', 'sync', 'Auto-Sync disabled. Switched to Manual Sync mode.');
+    return {
+      success: true,
+      autoSync: false,
+      actionTaken: 'manual',
+      status: currentStatus,
+    };
+  }
+
+  const [settings, versionState] = await Promise.all([
+    loadSettings(),
+    getLocalVersionState(),
+  ]);
+
+  let remoteState: SyncPayload | null = null;
+  try {
+    remoteState = await SynapseApiClient.fetchRemoteState(settings);
+  } catch (err: any) {
+    await saveAutoSyncSetting(true);
+    await updateStatus({
+      state: 'error',
+      autoSync: true,
+      hasLocalChanges: versionState.hasLocalChanges,
+      errorMessage: err?.message || 'Server unreachable',
+    });
+    addDebugLog('warn', 'sync', `Auto-Sync enabled, but server is currently unreachable: ${err?.message || String(err)}`);
+    return {
+      success: true,
+      autoSync: true,
+      actionTaken: 'none',
+      status: currentStatus,
+      message: 'Auto-Sync enabled, but server is currently unreachable.',
+    };
+  }
+
+  const decision = evaluateEnableAutoSync(remoteState, versionState);
+
+  if (decision.action === 'conflict' && !resolution) {
+    addDebugLog(
+      'warn',
+      'sync',
+      `Cannot enable Auto-Sync without conflict resolution (local v${decision.localVersion}, remote v${decision.remoteVersion}, lastSynced v${decision.lastSyncedVersion}).`
+    );
+    return {
+      success: false,
+      autoSync: false,
+      needsConfirmation: true,
+      conflict: true,
+      remoteVersion: decision.remoteVersion,
+      localVersion: decision.localVersion,
+      lastSyncedVersion: decision.lastSyncedVersion,
+      remoteUpdatedAt: remoteState?.updated_at,
+      status: currentStatus,
+      message: 'Both local browser and remote server have changes.',
+    };
+  }
+
+  await saveAutoSyncSetting(true);
+
+  if (decision.action === 'conflict') {
+    if (resolution === 'push') {
+      const targetVersion = computeNextPushVersion(versionState.version, decision.remoteVersion);
+      await pushSync(false, targetVersion);
+      hasCompletedInitialPull = true;
+      addDebugLog('sync', 'sync', `Auto-Sync enabled with conflict resolution: pushed local state (v${targetVersion}).`);
+      return {
+        success: true,
+        autoSync: true,
+        actionTaken: 'push',
+        status: currentStatus,
+      };
+    }
+
+    await pullSync(false, remoteState!);
+    hasCompletedInitialPull = true;
+    addDebugLog('sync', 'sync', `Auto-Sync enabled with conflict resolution: pulled remote state (v${decision.remoteVersion}).`);
+    return {
+      success: true,
+      autoSync: true,
+      actionTaken: 'pull',
+      status: currentStatus,
+    };
+  }
+
+  if (decision.action === 'push') {
+    await pushSync(false, decision.targetVersion);
+    hasCompletedInitialPull = true;
+    addDebugLog('sync', 'sync', `Auto-Sync enabled: pushed local changes (v${decision.targetVersion}).`);
+    return {
+      success: true,
+      autoSync: true,
+      actionTaken: 'push',
+      status: currentStatus,
+    };
+  }
+
+  if (decision.action === 'pull') {
+    await pullSync(false, remoteState!);
+    hasCompletedInitialPull = true;
+    addDebugLog('sync', 'sync', `Auto-Sync enabled: pulled remote changes (v${decision.remoteVersion}).`);
+    return {
+      success: true,
+      autoSync: true,
+      actionTaken: 'pull',
+      status: currentStatus,
+    };
+  }
+
+  await updateStatus({
+    state: 'synced',
+    autoSync: true,
+    hasLocalChanges: false,
+    lastSyncTime: Date.now(),
+    errorMessage: null,
+  });
+  hasCompletedInitialPull = true;
+  addDebugLog('info', 'sync', 'Auto-Sync enabled: local and remote states are already in sync.');
+  return {
+    success: true,
+    autoSync: true,
+    actionTaken: 'none',
+    status: currentStatus,
+  };
 }
 
 /**
@@ -927,10 +1289,13 @@ function setupMessageListener(): void {
 
         case 'PUSH_NOW':
         case 'SYNC_NOW':
-          return await handlePushNowButton();
+          return await handlePushNowButton(Boolean(message.force));
 
         case 'PULL_NOW':
-          return await handlePullNowButton();
+          return await handlePullNowButton(Boolean(message.force));
+
+        case 'SET_AUTO_SYNC':
+          return await handleSetAutoSync(Boolean(message.enabled), message.resolution);
 
         case 'SWITCH_WORKSPACE': {
           acquireRemoteDiffLock();
@@ -961,7 +1326,7 @@ function setupMessageListener(): void {
           });
           await WorkspaceManager.saveStoredWorkspaces(stored);
           await recordLocalChange();
-          await pushSync();
+          await maybeAutoPush();
           return { success: true, id };
         }
 
@@ -984,7 +1349,7 @@ function setupMessageListener(): void {
           });
           await WorkspaceManager.saveStoredWorkspaces(stored);
           await recordLocalChange();
-          await pushSync();
+          await maybeAutoPush();
           return { success: true, id };
         }
 
@@ -1011,7 +1376,7 @@ function setupMessageListener(): void {
           }
           await WorkspaceManager.saveStoredWorkspaces(reordered);
           await recordLocalChange();
-          await pushSync();
+          await maybeAutoPush();
           return { success: true };
         }
 
@@ -1058,7 +1423,7 @@ function setupMessageListener(): void {
           await WorkspaceManager.saveStoredWorkspaces(stored);
           await updateActionIcon();
           await recordLocalChange();
-          await pushSync();
+          await maybeAutoPush();
           return { success: true };
         }
 
@@ -1093,7 +1458,7 @@ function setupMessageListener(): void {
           };
           await WorkspaceManager.saveStoredWorkspaces(stored);
           await recordLocalChange();
-          await pushSync();
+          await maybeAutoPush();
           return { success: true };
         }
 
@@ -1109,7 +1474,7 @@ function setupMessageListener(): void {
             });
             await WorkspaceManager.saveStoredWorkspaces(filtered);
             await recordLocalChange();
-            await pushSync();
+            await maybeAutoPush();
             return { success: true };
           }
 
@@ -1177,7 +1542,7 @@ function setupMessageListener(): void {
           });
           await WorkspaceManager.saveStoredWorkspaces(filtered);
           await recordLocalChange();
-          await pushSync();
+          await maybeAutoPush();
           return { success: true };
         }
 
@@ -1193,12 +1558,16 @@ function setupMessageListener(): void {
 
           try {
             const settings = await loadSettings();
-            try {
-              await SynapseApiClient.deleteRemoteWorkspaces(settings);
-              remoteDeleteSuccess = true;
-            } catch (apiErr: any) {
-              remoteErrorMessage = apiErr?.message || String(apiErr);
-              console.warn('[SynapseTab] Failed to delete remote workspaces:', remoteErrorMessage);
+            const autoSyncEnabled = isAutoSyncEnabled(settings);
+
+            if (autoSyncEnabled) {
+              try {
+                await SynapseApiClient.deleteRemoteWorkspaces(settings);
+                remoteDeleteSuccess = true;
+              } catch (apiErr: any) {
+                remoteErrorMessage = apiErr?.message || String(apiErr);
+                console.warn('[SynapseTab] Failed to delete remote workspaces:', remoteErrorMessage);
+              }
             }
 
             // Create a clean new tab in each window to prevent window closure, associated with DEFAULT_WORKSPACE_ID
@@ -1267,11 +1636,36 @@ function setupMessageListener(): void {
               updatedAt: Math.floor(Date.now() / 1000),
               hasLocalChanges: false,
               initialSyncCompleted: true,
+              lastSyncedVersion: 0,
             });
+
+            if (!autoSyncEnabled) {
+              await updateStatus({
+                state: 'manual',
+                autoSync: false,
+                hasLocalChanges: false,
+                lastSyncTime: null,
+                errorMessage: null,
+              });
+
+              await updateActionIcon();
+
+              addDebugLog('warn', 'destroy', 'Destroyed all local workspaces (manual sync mode: remote server was not modified).');
+
+              return {
+                success: true,
+                localOnly: true,
+                remoteDeleteSuccess: false,
+                remoteErrorMessage: null,
+                message: 'All local workspaces deleted (manual sync mode: remote server was not modified).',
+              };
+            }
 
             // Reset sync status
             await updateStatus({
               state: 'idle',
+              autoSync: true,
+              hasLocalChanges: false,
               lastSyncTime: null,
               errorMessage: null,
             });
@@ -1378,15 +1772,20 @@ function setupMessageListener(): void {
           } finally {
             await releaseRemoteDiffLock(600, async () => {
               await refreshTabCount();
+              const restoredVersion = restoredSnapshot.version ?? 1;
+              const autoSyncEnabled = isAutoSyncEnabled(settings);
               // Update local version tracking to match the restored snapshot directly
               await setLocalVersionState({
-                version: restoredSnapshot.version ?? 1,
+                version: restoredVersion,
                 updatedAt: restoredSnapshot.updated_at,
                 hasLocalChanges: false,
                 initialSyncCompleted: true,
+                lastSyncedVersion: restoredVersion,
               });
               await updateStatus({
-                state: 'synced',
+                state: autoSyncEnabled ? 'synced' : 'manual',
+                autoSync: autoSyncEnabled,
+                hasLocalChanges: false,
                 lastSyncTime: Date.now(),
                 errorMessage: null,
               });
@@ -1535,6 +1934,22 @@ function setupStorageListeners(): void {
     if (areaName !== 'local') return;
     if (changes.settings) {
       cachedSettings = null;
+      const prevSettings = changes.settings.oldValue as SynapseSettings | undefined;
+      const newSettings = changes.settings.newValue as SynapseSettings | undefined;
+      if (prevSettings?.autoSync !== false && newSettings?.autoSync === false) {
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+        void getLocalVersionState().then((vs) =>
+          updateStatus({
+            state: 'manual',
+            autoSync: false,
+            hasLocalChanges: vs.hasLocalChanges,
+            errorMessage: null,
+          })
+        );
+      }
     }
     if (changes.local_version_state) {
       cachedLocalVersionState = null;
@@ -1723,7 +2138,10 @@ async function doInit(): Promise<void> {
     addDebugLog('info', 'lifecycle', 'Background service awakened (active browser session).');
     hasCompletedInitialPull = true;
 
-    const settings = await loadSettings();
+    const [settings, versionState] = await Promise.all([
+      loadSettings(),
+      getLocalVersionState(),
+    ]);
     const stored = await WorkspaceManager.getStoredWorkspaces();
     if (stored.length === 0) {
       await WorkspaceManager.saveStoredWorkspaces([
@@ -1737,9 +2155,19 @@ async function doInit(): Promise<void> {
 
     await updateActionIcon();
 
+    if (!isAutoSyncEnabled(settings)) {
+      await updateStatus({
+        state: 'manual',
+        autoSync: false,
+        hasLocalChanges: versionState.hasLocalChanges,
+        errorMessage: null,
+      });
+      addDebugLog('info', 'lifecycle', 'Background service awakened in Manual Sync mode (skipping remote server check).');
+      return;
+    }
+
     // Evaluate sync state silently in background: only pull if remote version is strictly newer
     try {
-      const versionState = await getLocalVersionState();
       let remoteState: SyncPayload | null = null;
       try {
         remoteState = await SynapseApiClient.fetchRemoteState(settings);
@@ -1773,7 +2201,10 @@ async function doInit(): Promise<void> {
   // --- Cold browser startup initialization path ---
   addDebugLog('info', 'lifecycle', 'Background service initialized (browser startup).');
   await markBrowserSessionActive();
-  await loadSettings();
+  const [settings, versionState] = await Promise.all([
+    loadSettings(),
+    getLocalVersionState(),
+  ]);
 
   // Ensure default workspace exists
   const stored = await WorkspaceManager.getStoredWorkspaces();
@@ -1795,12 +2226,21 @@ async function doInit(): Promise<void> {
     await browser.alarms.clearAll().catch(() => { });
   }
 
+  if (!isAutoSyncEnabled(settings)) {
+    await updateActionIcon();
+    hasCompletedInitialPull = true;
+    await updateStatus({
+      state: 'manual',
+      autoSync: false,
+      hasLocalChanges: versionState.hasLocalChanges,
+      errorMessage: null,
+    });
+    addDebugLog('info', 'startup', 'Initialized in Manual Sync mode (skipping remote server contact).');
+    return;
+  }
+
   // Startup sync decision: check if local instance is older, newer, or same
   try {
-    const [settings, versionState] = await Promise.all([
-      loadSettings(),
-      getLocalVersionState(),
-    ]);
     let remoteState: SyncPayload | null = null;
 
     try {

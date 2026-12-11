@@ -1,4 +1,4 @@
-import { SyncPayload } from './types.js';
+import { LocalVersionState, SyncPayload } from './types.js';
 
 export interface LocalInstanceVersion {
   version: number;
@@ -221,4 +221,252 @@ export function isNonSyncUrl(url?: string | null): boolean {
   }
   const lower = url.trim().toLowerCase();
   return NON_SYNC_URL_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+export interface ManualPullEvaluation {
+  action: 'none' | 'confirm' | 'pull';
+  remoteVersion: number;
+  localVersion: number;
+  lastSyncedVersion: number;
+  reason: string;
+}
+
+export interface ManualPushEvaluation {
+  action: 'push' | 'confirm';
+  targetVersion: number;
+  remoteVersion: number;
+  localVersion: number;
+  lastSyncedVersion: number;
+  conflict: boolean;
+  reason: string;
+}
+
+export interface EnableAutoSyncEvaluation {
+  action: 'push' | 'pull' | 'conflict' | 'none';
+  remoteVersion: number;
+  localVersion: number;
+  lastSyncedVersion: number;
+  targetVersion?: number;
+}
+
+/**
+ * Resolves the last confirmed synced version from a local version state.
+ * Falls back to version - 1 when unpushed local changes exist, or version otherwise.
+ */
+export function resolveLastSyncedVersion(state: {
+  version: number;
+  hasLocalChanges?: boolean;
+  lastSyncedVersion?: number;
+}): number {
+  if (
+    typeof state.lastSyncedVersion === 'number' &&
+    Number.isFinite(state.lastSyncedVersion) &&
+    state.lastSyncedVersion >= 0
+  ) {
+    return state.lastSyncedVersion;
+  }
+  const baseVersion = Number.isFinite(state.version) ? state.version : 0;
+  if (state.hasLocalChanges) {
+    return Math.max(0, baseVersion - 1);
+  }
+  return Math.max(0, baseVersion);
+}
+
+/**
+ * Computes the next monotonically increasing version for a push operation (minimum 1).
+ */
+export function computeNextPushVersion(localVersion: number, remoteVersion?: number | null): number {
+  const safeLocal = Number.isFinite(localVersion) ? localVersion : 0;
+  const safeRemote = typeof remoteVersion === 'number' && Number.isFinite(remoteVersion) ? remoteVersion : 0;
+  return Math.max(0, safeLocal, safeRemote) + 1;
+}
+
+/**
+ * Evaluates a manual pull request against the remote snapshot and local state.
+ * In Manual Mode, pulling applies the remote state unconditionally unless unpushed local changes require confirmation.
+ * In Auto Mode, pulling only applies if the remote server is strictly newer (unless forced).
+ */
+export function evaluateManualPull(
+  remoteSnapshot: SyncPayload | null,
+  localState: LocalVersionState,
+  options: { autoSync: boolean; force?: boolean }
+): ManualPullEvaluation {
+  const remoteVersion = remoteSnapshot?.version ?? 0;
+  const localVersion = localState.version ?? 0;
+  const lastSyncedVersion = resolveLastSyncedVersion(localState);
+
+  if (!remoteSnapshot) {
+    return {
+      action: 'none',
+      remoteVersion: 0,
+      localVersion,
+      lastSyncedVersion,
+      reason: 'No workspace snapshot found on remote server.',
+    };
+  }
+
+  if (!options.autoSync) {
+    if (localState.hasLocalChanges && !options.force) {
+      return {
+        action: 'confirm',
+        remoteVersion,
+        localVersion,
+        lastSyncedVersion,
+        reason: 'Local unpushed changes will be overwritten by the server state.',
+      };
+    }
+    return {
+      action: 'pull',
+      remoteVersion,
+      localVersion,
+      lastSyncedVersion,
+      reason: 'Manual pull applying remote server state.',
+    };
+  }
+
+  if (options.force) {
+    return {
+      action: 'pull',
+      remoteVersion,
+      localVersion,
+      lastSyncedVersion,
+      reason: 'Forced pull applying remote server state.',
+    };
+  }
+
+  const isNewer =
+    remoteVersion > 0 && localVersion > 0
+      ? remoteVersion > localVersion
+      : (remoteSnapshot.updated_at || 0) > (localState.updatedAt || 0);
+
+  if (isNewer) {
+    return {
+      action: 'pull',
+      remoteVersion,
+      localVersion,
+      lastSyncedVersion,
+      reason: `Server version (v${remoteVersion}) is newer than local (v${localVersion}).`,
+    };
+  }
+
+  return {
+    action: 'none',
+    remoteVersion,
+    localVersion,
+    lastSyncedVersion,
+    reason: `Already up to date. Server version (${remoteVersion}) is not newer than local (${localVersion}).`,
+  };
+}
+
+/**
+ * Evaluates a manual push request against the remote snapshot and local state,
+ * detecting remote divergence/conflicts relative to lastSyncedVersion.
+ */
+export function evaluateManualPush(
+  remoteSnapshot: SyncPayload | null,
+  localState: LocalVersionState,
+  options?: { force?: boolean }
+): ManualPushEvaluation {
+  const lastSyncedVersion = resolveLastSyncedVersion(localState);
+  const remoteVersion = remoteSnapshot?.version ?? 0;
+  const localVersion = localState.version ?? 0;
+
+  const conflict =
+    Boolean(remoteSnapshot) &&
+    ((remoteVersion > 0 && remoteVersion > lastSyncedVersion) ||
+      (remoteVersion === 0 &&
+        (remoteSnapshot!.updated_at || 0) > (localState.updatedAt || 0) &&
+        !localState.hasLocalChanges) ||
+      localState.initialSyncCompleted === false);
+
+  const targetVersion = computeNextPushVersion(localVersion, remoteVersion);
+
+  if (conflict && !options?.force) {
+    return {
+      action: 'confirm',
+      targetVersion,
+      remoteVersion,
+      localVersion,
+      lastSyncedVersion,
+      conflict: true,
+      reason: 'Remote server has newer changes that will be overwritten by pushing local state.',
+    };
+  }
+
+  return {
+    action: 'push',
+    targetVersion,
+    remoteVersion,
+    localVersion,
+    lastSyncedVersion,
+    conflict,
+    reason: conflict
+      ? 'Forced push overriding remote changes.'
+      : 'Ready to push local state to remote server.',
+  };
+}
+
+/**
+ * Evaluates what synchronization action is needed when re-enabling Auto-Sync.
+ */
+export function evaluateEnableAutoSync(
+  remoteSnapshot: SyncPayload | null,
+  localState: LocalVersionState
+): EnableAutoSyncEvaluation {
+  const lastSyncedVersion = resolveLastSyncedVersion(localState);
+  const remoteVersion = remoteSnapshot?.version ?? 0;
+  const localVersion = localState.version ?? 0;
+
+  if (!remoteSnapshot) {
+    return {
+      action: 'push',
+      remoteVersion: 0,
+      localVersion,
+      lastSyncedVersion,
+      targetVersion: computeNextPushVersion(localVersion, 0),
+    };
+  }
+
+  const remoteAhead =
+    remoteVersion > 0
+      ? remoteVersion > lastSyncedVersion || localState.initialSyncCompleted === false
+      : (remoteSnapshot.updated_at || 0) > (localState.updatedAt || 0);
+
+  const localAhead =
+    Boolean(localState.hasLocalChanges) || (remoteVersion > 0 && localVersion > remoteVersion);
+
+  if (localAhead && remoteAhead) {
+    return {
+      action: 'conflict',
+      remoteVersion,
+      localVersion,
+      lastSyncedVersion,
+    };
+  }
+
+  if (localAhead) {
+    return {
+      action: 'push',
+      remoteVersion,
+      localVersion,
+      lastSyncedVersion,
+      targetVersion: computeNextPushVersion(localVersion, remoteVersion),
+    };
+  }
+
+  if (remoteAhead) {
+    return {
+      action: 'pull',
+      remoteVersion,
+      localVersion,
+      lastSyncedVersion,
+    };
+  }
+
+  return {
+    action: 'none',
+    remoteVersion,
+    localVersion,
+    lastSyncedVersion,
+  };
 }

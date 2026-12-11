@@ -26,6 +26,11 @@
       </div>
 
       <div class="header-actions">
+        <button id="autoSyncQuickToggle" class="sync-mode-toggle" type="button" aria-pressed="true"
+          title="Automatic synchronization enabled — click to switch to Manual Sync">
+          <span class="sync-mode-dot"></span>
+          <span id="autoSyncQuickLabel">Auto</span>
+        </button>
         <button id="pullNowBtn" class="icon-button" title="Pull remote changes">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
             stroke-linecap="round" stroke-linejoin="round">
@@ -389,7 +394,7 @@
           <div id="importPreviewCard" class="import-preview-box hidden">
             <div class="preview-header">
               <span class="preview-filename" id="previewFileName">backup.json</span>
-              <span class="badge" id="previewVersionBadge">SynapseTab 1.6.0</span>
+              <span class="badge" id="previewVersionBadge">SynapseTab 1.7.0</span>
             </div>
             <div id="previewWarningNotice" class="preview-notice-warning hidden">
               STG format does not store dividers, archived status, or custom badges. Default values will be applied.
@@ -429,6 +434,38 @@
         <main id="settingsSection" class="main-content hidden">
           <div class="section-title">
             <h2>Sync Configuration</h2>
+          </div>
+
+          <div class="feature-card">
+            <div class="card-header">
+              <div class="card-header-title">
+                <span class="card-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <polyline points="1 20 1 14 7 14"></polyline>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                  </svg>
+                </span>
+                <span class="card-title">Sync Mode</span>
+              </div>
+            </div>
+
+            <div class="sync-mode-row">
+              <div class="sync-mode-info">
+                <span class="sync-mode-heading">Automatic Synchronization</span>
+                <p class="card-desc sync-mode-desc">
+                  Automatically sync tab and workspace changes with your server. In Manual mode, changes stay local
+                  until you click Pull or Push.
+                </p>
+              </div>
+              <label class="switch-control" title="Toggle Automatic Synchronization">
+                <input type="checkbox" id="settingAutoSyncToggle" checked>
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+
+            <div id="syncModeFeedbackMsg" class="import-feedback feedback-mt hidden"></div>
           </div>
 
           <div class="feature-card">
@@ -500,19 +537,25 @@
               workspace modifications are synchronized to the server.
             </p>
 
-            <div class="form-group">
-              <label for="settingDebounceDelay">Debounce Delay (milliseconds)</label>
-              <input type="number" id="settingDebounceDelay" min="200" max="60000" step="100" value="3000"
-                class="styled-input-num">
+            <div id="debounceManualNotice" class="info-banner-warning hidden">
+              Manual Sync mode is active. Debounce aggregation only applies when Automatic Synchronization is enabled.
             </div>
 
-            <div class="presets-group">
-              <span class="presets-label">Presets</span>
-              <div class="preset-chips">
-                <button type="button" class="preset-chip" data-delay="1000">1000ms (Fast)</button>
-                <button type="button" class="preset-chip active" data-delay="3000">3000ms (Recommended)</button>
-                <button type="button" class="preset-chip" data-delay="5000">5000ms (Balanced)</button>
-                <button type="button" class="preset-chip" data-delay="10000">10000ms (Relaxed)</button>
+            <div id="debounceTimingControls">
+              <div class="form-group">
+                <label for="settingDebounceDelay">Debounce Delay (milliseconds)</label>
+                <input type="number" id="settingDebounceDelay" min="200" max="60000" step="100" value="3000"
+                  class="styled-input-num">
+              </div>
+
+              <div class="presets-group">
+                <span class="presets-label">Presets</span>
+                <div class="preset-chips">
+                  <button type="button" class="preset-chip" data-delay="1000">1000ms (Fast)</button>
+                  <button type="button" class="preset-chip active" data-delay="3000">3000ms (Recommended)</button>
+                  <button type="button" class="preset-chip" data-delay="5000">5000ms (Balanced)</button>
+                  <button type="button" class="preset-chip" data-delay="10000">10000ms (Relaxed)</button>
+                </div>
               </div>
             </div>
 
@@ -607,7 +650,7 @@
               <img src="../icons/icon.svg" alt="SynapseTab" width="36" height="36">
             </div>
             <div class="info-hero-content">
-              <h3>SynapseTab <span class="badge" id="infoVersionBadge">v1.6.0</span></h3>
+              <h3>SynapseTab <span class="badge" id="infoVersionBadge">v1.7.0</span></h3>
               <p>Ultra-lightweight, self-hosted workspace and tab state synchronization for Mozilla Firefox across personal
                 workstations without cloud reliance, telemetry, or account sign-ups</p>
             </div>
@@ -692,7 +735,7 @@
             <div class="specs-grid">
               <div class="spec-item">
                 <span class="spec-label">Extension Version</span>
-                <span class="spec-value" id="infoExtensionVersion">1.6.0</span>
+                <span class="spec-value" id="infoExtensionVersion">1.7.0</span>
               </div>
               <div class="spec-item">
                 <span class="spec-label">Platform Engine</span>
@@ -725,10 +768,10 @@
                     <line x1="12" y1="17" x2="12.01" y2="17"></line>
                   </svg>
                 </span>
-                <span class="card-title">Delete All Workspaces (Local & Remote Server)</span>
+                <span class="card-title" id="destroyCardTitle">Delete All Workspaces (Local & Remote Server)</span>
               </div>
             </div>
-            <p class="card-desc danger-desc">
+            <p class="card-desc danger-desc" id="destroyDesc">
               Permanently delete all saved workspaces and their associated tabs from both your local browser and your
               remote SynapseTab sync server
             </p>
@@ -737,14 +780,14 @@
               <li>All local custom workspaces will be erased and reset to a single clean default workspace</li>
               <li>All open tabs assigned to workspaces will be closed, leaving a single blank tab to keep your browser
                 window open</li>
-              <li>The active workspace snapshot stored in Redis on your remote server will be deleted</li>
+              <li id="destroyRemoteListItem">The active workspace snapshot stored in Redis on your remote server will be deleted</li>
               <li>Existing historical backups in Server Backups will remain preserved unless individually deleted</li>
             </ul>
 
             <div class="danger-confirm-box">
               <label class="danger-confirm-label">
                 <input type="checkbox" id="confirmDestroyCheckbox">
-                <span>I understand that this action is permanent and will delete all saved workspaces locally and on the
+                <span id="destroyConfirmText">I understand that this action is permanent and will delete all saved workspaces locally and on the
                   remote server</span>
               </label>
             </div>
@@ -769,7 +812,7 @@
     <!-- Footer -->
     <footer class="footer">
       <span id="lastSyncedText">Not yet synced</span>
-      <span class="version-tag">1.6.0</span>
+      <span class="version-tag">1.7.0</span>
     </footer>
 
     <!-- Workspace Edit & Customization Modal -->
@@ -882,6 +925,31 @@
           <div class="modal-footer-end">
             <button type="button" id="cancelWsEditBtn" class="btn btn-sm btn-secondary">Cancel</button>
             <button type="button" id="saveWsEditBtn" class="btn btn-sm btn-primary">Save Changes</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sync Conflict / Confirmation Modal -->
+    <div id="syncConfirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+      aria-labelledby="syncConfirmTitle">
+      <div class="modal-dialog modal-dialog-compact">
+        <div class="modal-header">
+          <h3 class="modal-title" id="syncConfirmTitle">Confirm Sync Action</h3>
+          <button id="closeSyncConfirmModalBtn" type="button" class="btn btn-ghost btn-sm"
+            title="Close dialog">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <p id="syncConfirmMessage" class="sync-confirm-message"></p>
+          <div id="syncConfirmMeta" class="sync-confirm-meta hidden"></div>
+        </div>
+
+        <div class="modal-footer sync-confirm-footer">
+          <button type="button" id="syncConfirmCancelBtn" class="btn btn-sm btn-secondary">Cancel</button>
+          <div class="modal-footer-end">
+            <button type="button" id="syncConfirmSecondaryBtn" class="btn btn-sm btn-secondary hidden">Pull</button>
+            <button type="button" id="syncConfirmPrimaryBtn" class="btn btn-sm btn-primary">Confirm</button>
           </div>
         </div>
       </div>

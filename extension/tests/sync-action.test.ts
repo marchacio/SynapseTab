@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { determineSyncAction, isNonSyncUrl, evaluateSessionMissingTabs, LocalTabSummary } from '../src/sync-action.js';
-import { SyncPayload } from '../src/types.js';
+import {
+  determineSyncAction,
+  isNonSyncUrl,
+  evaluateSessionMissingTabs,
+  LocalTabSummary,
+  resolveLastSyncedVersion,
+  computeNextPushVersion,
+  evaluateManualPull,
+  evaluateManualPush,
+  evaluateEnableAutoSync,
+} from '../src/sync-action.js';
+import { LocalVersionState, SyncPayload } from '../src/types.js';
 
 describe('determineSyncAction Pure Decision Engine', () => {
   const createMockSnapshot = (version?: number, updatedAt: number = 1000): SyncPayload => ({
@@ -382,6 +392,230 @@ describe('determineSyncAction Pure Decision Engine', () => {
       expect(result.isMissing).toBe(false);
       expect(result.matchingCount).toBe(0);
       expect(result.reason).toContain('active non-matching browsing state');
+    });
+  });
+
+  describe('Manual Sync Pure Decision Engine', () => {
+    const createLocalState = (overrides: Partial<LocalVersionState> = {}): LocalVersionState => ({
+      version: 5,
+      updatedAt: 1000,
+      hasLocalChanges: false,
+      initialSyncCompleted: true,
+      ...overrides,
+    });
+
+    describe('resolveLastSyncedVersion', () => {
+      it('returns lastSyncedVersion when it is a finite number >= 0', () => {
+        expect(resolveLastSyncedVersion({ version: 5, hasLocalChanges: true, lastSyncedVersion: 3 })).toBe(3);
+        expect(resolveLastSyncedVersion({ version: 2, hasLocalChanges: true, lastSyncedVersion: 0 })).toBe(0);
+      });
+
+      it('falls back to Math.max(0, version - 1) when hasLocalChanges is true and lastSyncedVersion is missing or invalid', () => {
+        expect(resolveLastSyncedVersion({ version: 5, hasLocalChanges: true })).toBe(4);
+        expect(resolveLastSyncedVersion({ version: 0, hasLocalChanges: true })).toBe(0);
+        expect(resolveLastSyncedVersion({ version: 5, hasLocalChanges: true, lastSyncedVersion: -1 })).toBe(4);
+        expect(resolveLastSyncedVersion({ version: 5, hasLocalChanges: true, lastSyncedVersion: Number.NaN })).toBe(4);
+        expect(resolveLastSyncedVersion({ version: Number.NaN, hasLocalChanges: true })).toBe(0);
+      });
+
+      it('falls back to Math.max(0, version) when hasLocalChanges is false and lastSyncedVersion is missing', () => {
+        expect(resolveLastSyncedVersion({ version: 5, hasLocalChanges: false })).toBe(5);
+        expect(resolveLastSyncedVersion({ version: 0 })).toBe(0);
+        expect(resolveLastSyncedVersion({ version: -3 })).toBe(0);
+        expect(resolveLastSyncedVersion({ version: Number.POSITIVE_INFINITY })).toBe(0);
+      });
+    });
+
+    describe('computeNextPushVersion', () => {
+      it('computes max(local, remote) + 1 with a minimum of 1', () => {
+        expect(computeNextPushVersion(0, 0)).toBe(1);
+        expect(computeNextPushVersion(0, null)).toBe(1);
+        expect(computeNextPushVersion(0, undefined)).toBe(1);
+        expect(computeNextPushVersion(-2, -1)).toBe(1);
+        expect(computeNextPushVersion(5, 3)).toBe(6);
+        expect(computeNextPushVersion(3, 8)).toBe(9);
+        expect(computeNextPushVersion(Number.NaN, 4)).toBe(5);
+      });
+    });
+
+    describe('evaluateManualPull', () => {
+      it('returns none when remoteSnapshot is null', () => {
+        const res = evaluateManualPull(null, createLocalState({ version: 3 }), { autoSync: false });
+        expect(res.action).toBe('none');
+        expect(res.remoteVersion).toBe(0);
+        expect(res.localVersion).toBe(3);
+        expect(res.reason).toBe('No workspace snapshot found on remote server.');
+      });
+
+      it('in Manual Mode, returns confirm when hasLocalChanges is true and force is not set', () => {
+        const remote = createMockSnapshot(4, 900);
+        const local = createLocalState({ version: 5, hasLocalChanges: true, lastSyncedVersion: 4 });
+        const res = evaluateManualPull(remote, local, { autoSync: false });
+        expect(res.action).toBe('confirm');
+        expect(res.remoteVersion).toBe(4);
+        expect(res.localVersion).toBe(5);
+        expect(res.lastSyncedVersion).toBe(4);
+        expect(res.reason).toBe('Local unpushed changes will be overwritten by the server state.');
+      });
+
+      it('in Manual Mode, returns pull when force is true even if hasLocalChanges is true', () => {
+        const remote = createMockSnapshot(4, 900);
+        const local = createLocalState({ version: 5, hasLocalChanges: true, lastSyncedVersion: 4 });
+        const res = evaluateManualPull(remote, local, { autoSync: false, force: true });
+        expect(res.action).toBe('pull');
+      });
+
+      it('in Manual Mode, always pulls remote state when no local changes exist, even if remoteVersion <= localVersion', () => {
+        const remote = createMockSnapshot(2, 800);
+        const local = createLocalState({ version: 5, hasLocalChanges: false, lastSyncedVersion: 5 });
+        const res = evaluateManualPull(remote, local, { autoSync: false });
+        expect(res.action).toBe('pull');
+        expect(res.remoteVersion).toBe(2);
+      });
+
+      it('in Auto Mode, returns pull when force is true even if remote is not newer', () => {
+        const remote = createMockSnapshot(3, 800);
+        const local = createLocalState({ version: 5 });
+        const res = evaluateManualPull(remote, local, { autoSync: true, force: true });
+        expect(res.action).toBe('pull');
+      });
+
+      it('in Auto Mode, pulls only when remoteVersion > localVersion (both > 0)', () => {
+        const local = createLocalState({ version: 5 });
+        expect(evaluateManualPull(createMockSnapshot(6, 1000), local, { autoSync: true }).action).toBe('pull');
+        expect(evaluateManualPull(createMockSnapshot(5, 2000), local, { autoSync: true }).action).toBe('none');
+        expect(evaluateManualPull(createMockSnapshot(4, 2000), local, { autoSync: true }).action).toBe('none');
+      });
+
+      it('in Auto Mode, falls back to updated_at when versions are 0 or missing', () => {
+        const local = createLocalState({ version: 0, updatedAt: 1000 });
+        expect(evaluateManualPull(createMockSnapshot(undefined, 1500), local, { autoSync: true }).action).toBe('pull');
+        expect(evaluateManualPull(createMockSnapshot(undefined, 1000), local, { autoSync: true }).action).toBe('none');
+        expect(evaluateManualPull(createMockSnapshot(undefined, 500), local, { autoSync: true }).action).toBe('none');
+      });
+    });
+
+    describe('evaluateManualPush', () => {
+      it('pushes without conflict when remoteSnapshot is null', () => {
+        const local = createLocalState({ version: 2, hasLocalChanges: true });
+        const res = evaluateManualPush(null, local);
+        expect(res.action).toBe('push');
+        expect(res.conflict).toBe(false);
+        expect(res.targetVersion).toBe(3);
+        expect(res.remoteVersion).toBe(0);
+      });
+
+      it('detects conflict and returns confirm when remoteVersion > lastSyncedVersion', () => {
+        const remote = createMockSnapshot(7, 2000);
+        const local = createLocalState({ version: 6, hasLocalChanges: true, lastSyncedVersion: 5 });
+        const res = evaluateManualPush(remote, local);
+        expect(res.action).toBe('confirm');
+        expect(res.conflict).toBe(true);
+        expect(res.targetVersion).toBe(8);
+        expect(res.lastSyncedVersion).toBe(5);
+      });
+
+      it('returns push when conflict exists but force is true', () => {
+        const remote = createMockSnapshot(7, 2000);
+        const local = createLocalState({ version: 6, hasLocalChanges: true, lastSyncedVersion: 5 });
+        const res = evaluateManualPush(remote, local, { force: true });
+        expect(res.action).toBe('push');
+        expect(res.conflict).toBe(true);
+        expect(res.targetVersion).toBe(8);
+      });
+
+      it('detects conflict in timestamp fallback when remote is newer and !hasLocalChanges', () => {
+        const remote = createMockSnapshot(undefined, 2000);
+        const local = createLocalState({ version: 0, updatedAt: 1000, hasLocalChanges: false });
+        const res = evaluateManualPush(remote, local);
+        expect(res.action).toBe('confirm');
+        expect(res.conflict).toBe(true);
+      });
+
+      it('does not flag conflict in timestamp fallback when hasLocalChanges is true', () => {
+        const remote = createMockSnapshot(undefined, 2000);
+        const local = createLocalState({ version: 0, updatedAt: 1000, hasLocalChanges: true });
+        const res = evaluateManualPush(remote, local);
+        expect(res.action).toBe('push');
+        expect(res.conflict).toBe(false);
+      });
+
+      it('detects conflict when initialSyncCompleted is false and remoteSnapshot exists', () => {
+        const remote = createMockSnapshot(1, 1000);
+        const local = createLocalState({ version: 1, lastSyncedVersion: 1, initialSyncCompleted: false });
+        const res = evaluateManualPush(remote, local);
+        expect(res.action).toBe('confirm');
+        expect(res.conflict).toBe(true);
+      });
+
+      it('returns push without conflict when remoteVersion <= lastSyncedVersion', () => {
+        const remote = createMockSnapshot(5, 1000);
+        const local = createLocalState({ version: 6, hasLocalChanges: true, lastSyncedVersion: 5 });
+        const res = evaluateManualPush(remote, local);
+        expect(res.action).toBe('push');
+        expect(res.conflict).toBe(false);
+        expect(res.targetVersion).toBe(7);
+      });
+    });
+
+    describe('evaluateEnableAutoSync', () => {
+      it('returns push when remoteSnapshot is null', () => {
+        const local = createLocalState({ version: 2, hasLocalChanges: true, lastSyncedVersion: 1 });
+        const res = evaluateEnableAutoSync(null, local);
+        expect(res.action).toBe('push');
+        expect(res.remoteVersion).toBe(0);
+        expect(res.targetVersion).toBe(3);
+      });
+
+      it('returns conflict when both local and remote are ahead (numeric versions)', () => {
+        const remote = createMockSnapshot(7, 2000);
+        const local = createLocalState({ version: 6, hasLocalChanges: true, lastSyncedVersion: 5 });
+        const res = evaluateEnableAutoSync(remote, local);
+        expect(res.action).toBe('conflict');
+        expect(res.remoteVersion).toBe(7);
+        expect(res.localVersion).toBe(6);
+        expect(res.lastSyncedVersion).toBe(5);
+      });
+
+      it('returns conflict when local is ahead and initialSyncCompleted is false', () => {
+        const remote = createMockSnapshot(3, 2000);
+        const local = createLocalState({ version: 4, hasLocalChanges: true, lastSyncedVersion: 3, initialSyncCompleted: false });
+        const res = evaluateEnableAutoSync(remote, local);
+        expect(res.action).toBe('conflict');
+      });
+
+      it('returns push when only local is ahead', () => {
+        const remote = createMockSnapshot(5, 1000);
+        const local = createLocalState({ version: 6, hasLocalChanges: true, lastSyncedVersion: 5 });
+        const res = evaluateEnableAutoSync(remote, local);
+        expect(res.action).toBe('push');
+        expect(res.targetVersion).toBe(7);
+      });
+
+      it('returns pull when only remote is ahead', () => {
+        const remote = createMockSnapshot(8, 2000);
+        const local = createLocalState({ version: 5, hasLocalChanges: false, lastSyncedVersion: 5 });
+        const res = evaluateEnableAutoSync(remote, local);
+        expect(res.action).toBe('pull');
+        expect(res.remoteVersion).toBe(8);
+      });
+
+      it('returns none when local and remote are in sync', () => {
+        const remote = createMockSnapshot(5, 1000);
+        const local = createLocalState({ version: 5, hasLocalChanges: false, lastSyncedVersion: 5 });
+        const res = evaluateEnableAutoSync(remote, local);
+        expect(res.action).toBe('none');
+      });
+
+      it('handles timestamp fallback when remoteVersion is 0', () => {
+        const localClean = createLocalState({ version: 0, updatedAt: 1000, hasLocalChanges: false });
+        const localDirty = createLocalState({ version: 0, updatedAt: 1000, hasLocalChanges: true });
+
+        expect(evaluateEnableAutoSync(createMockSnapshot(undefined, 1500), localClean).action).toBe('pull');
+        expect(evaluateEnableAutoSync(createMockSnapshot(undefined, 1500), localDirty).action).toBe('conflict');
+        expect(evaluateEnableAutoSync(createMockSnapshot(undefined, 1000), localDirty).action).toBe('push');
+        expect(evaluateEnableAutoSync(createMockSnapshot(undefined, 1000), localClean).action).toBe('none');
+      });
     });
   });
 });

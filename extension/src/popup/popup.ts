@@ -3,6 +3,10 @@ import {
   WorkspaceCustomType,
   SynapseSettings,
   SyncStatus,
+  PullNowResponse,
+  PushNowResponse,
+  SetAutoSyncResponse,
+  AutoSyncConflictResolution,
   BackupMetadata,
   BackupRecord,
   BackupConfig,
@@ -110,6 +114,8 @@ function getSafeHexColor(color?: string, fallback: string = DEFAULT_ACCENT_COLOR
 // DOM Elements - Header & Global
 const statusBadge = document.getElementById('statusBadge') as HTMLElement;
 const statusLabel = document.getElementById('statusLabel') as HTMLElement;
+const autoSyncQuickToggle = document.getElementById('autoSyncQuickToggle') as HTMLButtonElement | null;
+const autoSyncQuickLabel = document.getElementById('autoSyncQuickLabel') as HTMLElement | null;
 const pullNowBtn = document.getElementById('pullNowBtn') as HTMLButtonElement | null;
 const pushNowBtn = (document.getElementById('pushNowBtn') || document.getElementById('syncNowBtn')) as HTMLButtonElement;
 const settingsBtn = document.getElementById('settingsBtn') as HTMLButtonElement;
@@ -136,6 +142,8 @@ const informationSection = document.getElementById('informationSection') as HTML
 const destroySection = document.getElementById('destroySection') as HTMLElement | null;
 
 // Customization Section Elements
+const debounceManualNotice = document.getElementById('debounceManualNotice') as HTMLElement | null;
+const debounceTimingControls = document.getElementById('debounceTimingControls') as HTMLElement | null;
 const settingDebounceDelay = document.getElementById('settingDebounceDelay') as HTMLInputElement | null;
 const saveCustomizationBtn = document.getElementById('saveCustomizationBtn') as HTMLButtonElement | null;
 const resetCustomizationBtn = document.getElementById('resetCustomizationBtn') as HTMLButtonElement | null;
@@ -147,6 +155,10 @@ const infoExtensionVersion = document.getElementById('infoExtensionVersion') as 
 const infoPlatformEngine = document.getElementById('infoPlatformEngine') as HTMLElement | null;
 
 // Destroy Section Elements
+const destroyCardTitle = document.getElementById('destroyCardTitle') as HTMLElement | null;
+const destroyDesc = document.getElementById('destroyDesc') as HTMLElement | null;
+const destroyRemoteListItem = document.getElementById('destroyRemoteListItem') as HTMLElement | null;
+const destroyConfirmText = document.getElementById('destroyConfirmText') as HTMLElement | null;
 const confirmDestroyCheckbox = document.getElementById('confirmDestroyCheckbox') as HTMLInputElement | null;
 const executeDestroyBtn = document.getElementById('executeDestroyBtn') as HTMLButtonElement | null;
 const destroyFeedbackMsg = document.getElementById('destroyFeedbackMsg') as HTMLElement | null;
@@ -239,8 +251,18 @@ const restoreLoadingDetail = document.getElementById('restoreLoadingDetail') as 
 const restoreCompletedActions = document.getElementById('restoreCompletedActions') as HTMLElement;
 const restoreDoneBtn = document.getElementById('restoreDoneBtn') as HTMLButtonElement;
 
+// Sync Confirmation Modal Elements
+const syncConfirmModal = document.getElementById('syncConfirmModal') as HTMLElement | null;
+const closeSyncConfirmModalBtn = document.getElementById('closeSyncConfirmModalBtn') as HTMLButtonElement | null;
+const syncConfirmTitle = document.getElementById('syncConfirmTitle') as HTMLElement | null;
+const syncConfirmMessage = document.getElementById('syncConfirmMessage') as HTMLElement | null;
+const syncConfirmMeta = document.getElementById('syncConfirmMeta') as HTMLElement | null;
+const syncConfirmCancelBtn = document.getElementById('syncConfirmCancelBtn') as HTMLButtonElement | null;
+const syncConfirmSecondaryBtn = document.getElementById('syncConfirmSecondaryBtn') as HTMLButtonElement | null;
+const syncConfirmPrimaryBtn = document.getElementById('syncConfirmPrimaryBtn') as HTMLButtonElement | null;
+
 function syncManifestVersion(): void {
-  let version = '1.6.0';
+  let version = '1.7.0';
   try {
     const manifest = browser.runtime.getManifest();
     if (manifest?.version) {
@@ -459,6 +481,8 @@ const debugCopyFeedback = document.getElementById('debugCopyFeedback') as HTMLEl
 const debugLogsContainer = document.getElementById('debugLogsContainer') as HTMLElement;
 
 // Settings inputs
+const settingAutoSyncToggle = document.getElementById('settingAutoSyncToggle') as HTMLInputElement | null;
+const syncModeFeedbackMsg = document.getElementById('syncModeFeedbackMsg') as HTMLElement | null;
 const settingBackendUrl = document.getElementById('settingBackendUrl') as HTMLInputElement;
 const settingSyncSecret = document.getElementById('settingSyncSecret') as HTMLInputElement;
 const settingUserId = document.getElementById('settingUserId') as HTMLInputElement;
@@ -467,40 +491,268 @@ const saveSettingsBtn = document.getElementById('saveSettingsBtn') as HTMLButton
 const testConnectionBtn = document.getElementById('testConnectionBtn') as HTMLButtonElement;
 const settingsFeedbackMsg = document.getElementById('settingsFeedbackMsg') as HTMLElement;
 
+function isAutoSyncEnabled(): boolean {
+  return currentSettings?.autoSync !== false;
+}
+
+function formatRelativeTime(timestamp: number): string {
+  const elapsedSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (elapsedSec < 10) return 'just now';
+  if (elapsedSec < 60) return `${elapsedSec}s ago`;
+  const mins = Math.floor(elapsedSec / 60);
+  return `${mins}m ago`;
+}
+
+function updateDestroySectionCopy(isAutoSync: boolean): void {
+  if (isAutoSync) {
+    if (destroyCardTitle) destroyCardTitle.textContent = 'Delete All Workspaces (Local & Remote Server)';
+    if (destroyDesc) {
+      destroyDesc.textContent =
+        'Permanently delete all saved workspaces and their associated tabs from both your local browser and your remote SynapseTab sync server';
+    }
+    if (destroyRemoteListItem) {
+      destroyRemoteListItem.textContent =
+        'The active workspace snapshot stored in Redis on your remote server will be deleted';
+    }
+    if (destroyConfirmText) {
+      destroyConfirmText.textContent =
+        'I understand that this action is permanent and will delete all saved workspaces locally and on the remote server';
+    }
+    if (executeDestroyBtn && !executeDestroyBtn.disabled) {
+      setDestroyButtonContent(executeDestroyBtn, 'Destroy All Workspaces (Local & Remote)', true);
+    } else if (executeDestroyBtn && (!confirmDestroyCheckbox || !confirmDestroyCheckbox.checked)) {
+      setDestroyButtonContent(executeDestroyBtn, 'Destroy All Workspaces (Local & Remote)', true);
+    }
+  } else {
+    if (destroyCardTitle) destroyCardTitle.textContent = 'Delete All Local Workspaces (Manual Mode)';
+    if (destroyDesc) {
+      destroyDesc.textContent =
+        'Permanently delete all saved workspaces and their associated tabs from your local browser only. Your remote SynapseTab sync server will not be touched.';
+    }
+    if (destroyRemoteListItem) {
+      destroyRemoteListItem.textContent =
+        'Your remote server snapshot and historical backups will remain untouched in Manual Mode';
+    }
+    if (destroyConfirmText) {
+      destroyConfirmText.textContent =
+        'I understand that this action is permanent and will delete all saved local workspaces without modifying the remote server';
+    }
+    if (executeDestroyBtn && !executeDestroyBtn.disabled) {
+      setDestroyButtonContent(executeDestroyBtn, 'Destroy All Local Workspaces', true);
+    } else if (executeDestroyBtn && (!confirmDestroyCheckbox || !confirmDestroyCheckbox.checked)) {
+      setDestroyButtonContent(executeDestroyBtn, 'Destroy All Local Workspaces', true);
+    }
+  }
+}
+
+function updateAutoSyncUI(autoSyncEnabled: boolean): void {
+  if (autoSyncQuickToggle) {
+    autoSyncQuickToggle.setAttribute('aria-pressed', String(autoSyncEnabled));
+    autoSyncQuickToggle.classList.toggle('manual', !autoSyncEnabled);
+    autoSyncQuickToggle.title = autoSyncEnabled
+      ? 'Automatic synchronization enabled — click to switch to Manual Sync'
+      : 'Manual Sync mode active — click to enable Automatic Synchronization';
+  }
+  if (autoSyncQuickLabel) {
+    autoSyncQuickLabel.textContent = autoSyncEnabled ? 'Auto' : 'Manual';
+  }
+  if (settingAutoSyncToggle) {
+    settingAutoSyncToggle.checked = autoSyncEnabled;
+  }
+  if (debounceManualNotice) {
+    debounceManualNotice.classList.toggle('hidden', autoSyncEnabled);
+  }
+  if (debounceTimingControls) {
+    debounceTimingControls.classList.toggle('timing-inactive', !autoSyncEnabled);
+  }
+  updateDestroySectionCopy(autoSyncEnabled);
+}
+
+interface SyncConfirmMetaRow {
+  label: string;
+  value: string;
+}
+
+interface SyncConfirmModalOptions {
+  title: string;
+  message: string;
+  meta?: SyncConfirmMetaRow[];
+  cancelLabel?: string;
+  secondaryLabel?: string;
+  primaryLabel: string;
+  primaryVariant?: 'primary' | 'danger';
+}
+
+function openSyncConfirmModal(options: SyncConfirmModalOptions): Promise<'primary' | 'secondary' | 'cancel'> {
+  if (!syncConfirmModal || !syncConfirmTitle || !syncConfirmMessage || !syncConfirmCancelBtn || !syncConfirmPrimaryBtn) {
+    return Promise.resolve('cancel');
+  }
+
+  syncConfirmTitle.textContent = options.title;
+  syncConfirmMessage.textContent = options.message;
+  syncConfirmCancelBtn.textContent = options.cancelLabel || 'Cancel';
+  syncConfirmPrimaryBtn.textContent = options.primaryLabel;
+  syncConfirmPrimaryBtn.className =
+    options.primaryVariant === 'danger' ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
+
+  if (syncConfirmSecondaryBtn) {
+    if (options.secondaryLabel) {
+      syncConfirmSecondaryBtn.textContent = options.secondaryLabel;
+      syncConfirmSecondaryBtn.classList.remove('hidden');
+    } else {
+      syncConfirmSecondaryBtn.classList.add('hidden');
+    }
+  }
+
+  if (syncConfirmMeta) {
+    if (options.meta && options.meta.length > 0) {
+      const rows = options.meta.map((row) => {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'sync-confirm-meta-row';
+        const labelEl = document.createElement('span');
+        labelEl.className = 'sync-confirm-meta-label';
+        labelEl.textContent = row.label;
+        const valEl = document.createElement('span');
+        valEl.className = 'sync-confirm-meta-value';
+        valEl.textContent = row.value;
+        rowEl.append(labelEl, valEl);
+        return rowEl;
+      });
+      syncConfirmMeta.replaceChildren(...rows);
+      syncConfirmMeta.classList.remove('hidden');
+    } else {
+      syncConfirmMeta.replaceChildren();
+      syncConfirmMeta.classList.add('hidden');
+    }
+  }
+
+  syncConfirmModal.classList.remove('hidden');
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const cleanup = () => {
+      syncConfirmModal.classList.add('hidden');
+      syncConfirmCancelBtn.removeEventListener('click', onCancel);
+      closeSyncConfirmModalBtn?.removeEventListener('click', onCancel);
+      syncConfirmSecondaryBtn?.removeEventListener('click', onSecondary);
+      syncConfirmPrimaryBtn.removeEventListener('click', onPrimary);
+      syncConfirmModal.removeEventListener('click', onBackdropClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+
+    const finish = (choice: 'primary' | 'secondary' | 'cancel') => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(choice);
+    };
+
+    const onCancel = () => finish('cancel');
+    const onSecondary = () => finish('secondary');
+    const onPrimary = () => finish('primary');
+    const onBackdropClick = (e: MouseEvent) => {
+      if (e.target === syncConfirmModal) finish('cancel');
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') finish('cancel');
+    };
+
+    syncConfirmCancelBtn.addEventListener('click', onCancel);
+    closeSyncConfirmModalBtn?.addEventListener('click', onCancel);
+    syncConfirmSecondaryBtn?.addEventListener('click', onSecondary);
+    syncConfirmPrimaryBtn.addEventListener('click', onPrimary);
+    syncConfirmModal.addEventListener('click', onBackdropClick);
+    document.addEventListener('keydown', onKeyDown);
+  });
+}
+
+function buildVersionMeta(res: {
+  localVersion?: number;
+  remoteVersion?: number;
+  lastSyncedVersion?: number;
+  remoteUpdatedAt?: number;
+}): SyncConfirmMetaRow[] {
+  const rows: SyncConfirmMetaRow[] = [];
+  if (typeof res.localVersion === 'number') {
+    rows.push({ label: 'Local version', value: `v${res.localVersion}` });
+  }
+  if (typeof res.remoteVersion === 'number') {
+    rows.push({ label: 'Remote server version', value: `v${res.remoteVersion}` });
+  }
+  if (typeof res.lastSyncedVersion === 'number') {
+    rows.push({ label: 'Last synced version', value: `v${res.lastSyncedVersion}` });
+  }
+  if (typeof res.remoteUpdatedAt === 'number' && res.remoteUpdatedAt > 0) {
+    const tsMs = res.remoteUpdatedAt < 1e12 ? res.remoteUpdatedAt * 1000 : res.remoteUpdatedAt;
+    rows.push({ label: 'Remote updated', value: new Date(tsMs).toLocaleString() });
+  }
+  return rows;
+}
+
 /**
  * Updates the sync status badge in the header.
  */
 function renderSyncStatus(status: SyncStatus): void {
-  statusBadge.className = `status-badge ${status.state}`;
+  const isManual =
+    status.state === 'manual' ||
+    status.autoSync === false ||
+    (currentSettings?.autoSync === false && status.state !== 'syncing' && status.state !== 'error');
 
-  switch (status.state) {
-    case 'synced':
-      statusLabel.textContent = 'Synced';
-      break;
-    case 'pending':
-      statusLabel.textContent = 'Pending';
-      break;
-    case 'syncing':
-      statusLabel.textContent = 'Syncing';
-      break;
-    case 'error':
-      statusLabel.textContent = 'Sync Error';
-      break;
-    default:
-      statusLabel.textContent = 'Ready';
-      break;
+  const autoSyncEnabled =
+    typeof status.autoSync === 'boolean'
+      ? status.autoSync
+      : status.state === 'manual'
+        ? false
+        : isAutoSyncEnabled();
+  updateAutoSyncUI(autoSyncEnabled);
+
+  if (status.state === 'syncing') {
+    statusBadge.className = 'status-badge syncing';
+    statusLabel.textContent = 'Syncing';
+  } else if (status.state === 'error') {
+    statusBadge.className = 'status-badge error';
+    statusLabel.textContent = 'Sync Error';
+  } else if (isManual) {
+    if (status.hasLocalChanges) {
+      statusBadge.className = 'status-badge manual-unpushed';
+      statusLabel.textContent = 'Manual · Unpushed';
+      pushNowBtn.classList.add('has-unpushed');
+      pushNowBtn.title = 'Push local changes now (unpushed changes)';
+    } else {
+      statusBadge.className = 'status-badge manual';
+      statusLabel.textContent = 'Manual';
+      pushNowBtn.classList.remove('has-unpushed');
+      pushNowBtn.title = 'Push changes now';
+    }
+  } else {
+    pushNowBtn.classList.remove('has-unpushed');
+    pushNowBtn.title = 'Push changes now';
+    statusBadge.className = `status-badge ${status.state}`;
+
+    switch (status.state) {
+      case 'synced':
+        statusLabel.textContent = 'Synced';
+        break;
+      case 'pending':
+        statusLabel.textContent = 'Pending';
+        break;
+      default:
+        statusLabel.textContent = 'Ready';
+        break;
+    }
   }
 
-  if (status.lastSyncTime) {
-    const elapsedSec = Math.floor((Date.now() - status.lastSyncTime) / 1000);
-    if (elapsedSec < 10) {
-      lastSyncedText.textContent = 'Synced just now';
-    } else if (elapsedSec < 60) {
-      lastSyncedText.textContent = `Synced ${elapsedSec}s ago`;
+  if (isManual) {
+    if (status.hasLocalChanges) {
+      lastSyncedText.textContent = 'Manual mode · Unpushed changes';
+    } else if (status.lastSyncTime) {
+      lastSyncedText.textContent = `Manual mode · Last sync ${formatRelativeTime(status.lastSyncTime)}`;
     } else {
-      const mins = Math.floor(elapsedSec / 60);
-      lastSyncedText.textContent = `Synced ${mins}m ago`;
+      lastSyncedText.textContent = 'Manual mode · Not yet synced';
     }
+  } else if (status.lastSyncTime) {
+    lastSyncedText.textContent = `Synced ${formatRelativeTime(status.lastSyncTime)}`;
   } else {
     lastSyncedText.textContent = 'Not yet synced';
   }
@@ -593,19 +845,22 @@ async function switchSection(section: NavSection): Promise<void> {
  */
 async function loadAndDisplaySettings(): Promise<void> {
   const data = await browser.storage.local.get('settings');
-  currentSettings = data.settings || {
+  currentSettings = {
     backendUrl: 'http://localhost:8080',
     syncSecret: 'synapse_dev_secret_123',
     userId: 'default',
     clientId: 'laptop-firefox-01',
     pollIntervalSeconds: 15,
     debounceDelayMs: 3000,
+    autoSync: true,
+    ...(data.settings || {}),
   };
 
   settingBackendUrl.value = currentSettings.backendUrl;
   settingSyncSecret.value = currentSettings.syncSecret;
   settingUserId.value = currentSettings.userId || 'default';
   settingClientId.value = currentSettings.clientId;
+  updateAutoSyncUI(currentSettings.autoSync !== false);
 }
 
 /**
@@ -621,6 +876,7 @@ async function loadAndDisplayCustomization(): Promise<void> {
     settingDebounceDelay.value = String(delay);
   }
   updatePresetChipsState(delay);
+  updateAutoSyncUI(data?.settings?.autoSync !== false);
   if (customizationFeedbackMsg) {
     customizationFeedbackMsg.className = 'import-feedback feedback-mt hidden';
   }
@@ -663,6 +919,7 @@ function initDestroySection(): void {
   if (destroyFeedbackMsg) {
     destroyFeedbackMsg.className = 'import-feedback feedback-mt hidden';
   }
+  updateDestroySectionCopy(isAutoSyncEnabled());
 }
 
 /**
@@ -1844,21 +2101,142 @@ async function handleFileSelected(file: File): Promise<void> {
 }
 
 // Header & Global Actions
+async function requestToggleAutoSync(enabled: boolean): Promise<void> {
+  if (autoSyncQuickToggle) autoSyncQuickToggle.disabled = true;
+  if (settingAutoSyncToggle) settingAutoSyncToggle.disabled = true;
+  if (syncModeFeedbackMsg) syncModeFeedbackMsg.className = 'import-feedback feedback-mt hidden';
+
+  try {
+    let res: SetAutoSyncResponse = await browser.runtime.sendMessage({
+      type: 'SET_AUTO_SYNC',
+      enabled,
+    });
+
+    if (res?.needsConfirmation && res?.conflict) {
+      const choice = await openSyncConfirmModal({
+        title: 'Sync Conflict Detected',
+        message:
+          res.message ||
+          'Local workspaces and the remote server have diverged. Choose how to resolve the conflict before enabling Automatic Synchronization.',
+        meta: buildVersionMeta(res),
+        cancelLabel: 'Stay in Manual Mode',
+        secondaryLabel: 'Pull Server to Local',
+        primaryLabel: 'Push Local to Server',
+      });
+
+      if (choice === 'cancel') {
+        updateAutoSyncUI(false);
+        return;
+      }
+
+      const resolution: AutoSyncConflictResolution = choice === 'secondary' ? 'pull' : 'push';
+      res = await browser.runtime.sendMessage({
+        type: 'SET_AUTO_SYNC',
+        enabled: true,
+        resolution,
+      });
+    }
+
+    if (res?.success) {
+      currentSettings = {
+        ...(currentSettings || {
+          backendUrl: 'http://localhost:8080',
+          syncSecret: 'synapse_dev_secret_123',
+          userId: 'default',
+          clientId: 'laptop-firefox-01',
+          pollIntervalSeconds: 15,
+          debounceDelayMs: 3000,
+        }),
+        autoSync: res.autoSync,
+      };
+      updateAutoSyncUI(res.autoSync);
+      if (res.status) {
+        renderSyncStatus(res.status);
+      }
+      if (syncModeFeedbackMsg) {
+        const isErrStatus = res.status?.state === 'error';
+        syncModeFeedbackMsg.className = `import-feedback feedback-mt ${isErrStatus ? 'error' : 'success'}`;
+        syncModeFeedbackMsg.textContent =
+          res.message ||
+          (res.autoSync ? 'Automatic Synchronization enabled' : 'Manual Sync mode enabled');
+        syncModeFeedbackMsg.classList.remove('hidden');
+      }
+      await refreshState();
+    } else {
+      updateAutoSyncUI(isAutoSyncEnabled());
+      const errMsg = res?.error || res?.message || 'Failed to update sync mode';
+      if (syncModeFeedbackMsg && !settingsSection.classList.contains('hidden')) {
+        syncModeFeedbackMsg.className = 'import-feedback feedback-mt error';
+        syncModeFeedbackMsg.textContent = errMsg;
+        syncModeFeedbackMsg.classList.remove('hidden');
+      } else {
+        renderSyncStatus({
+          state: 'error',
+          lastSyncTime: null,
+          errorMessage: errMsg,
+        });
+      }
+    }
+  } catch (err: any) {
+    updateAutoSyncUI(isAutoSyncEnabled());
+    if (syncModeFeedbackMsg && !settingsSection.classList.contains('hidden')) {
+      syncModeFeedbackMsg.className = 'import-feedback feedback-mt error';
+      syncModeFeedbackMsg.textContent = err?.message || 'Failed to update sync mode';
+      syncModeFeedbackMsg.classList.remove('hidden');
+    }
+  } finally {
+    if (autoSyncQuickToggle) autoSyncQuickToggle.disabled = false;
+    if (settingAutoSyncToggle) settingAutoSyncToggle.disabled = false;
+  }
+}
+
+autoSyncQuickToggle?.addEventListener('click', async () => {
+  await requestToggleAutoSync(!isAutoSyncEnabled());
+});
+
+settingAutoSyncToggle?.addEventListener('change', async () => {
+  await requestToggleAutoSync(settingAutoSyncToggle.checked);
+});
+
 pullNowBtn?.addEventListener('click', async () => {
   pullNowBtn.classList.add('spinning');
   try {
-    const res = await browser.runtime.sendMessage({ type: 'PULL_NOW' });
+    let res: PullNowResponse = await browser.runtime.sendMessage({ type: 'PULL_NOW' });
+
+    if (res?.needsConfirmation) {
+      pullNowBtn.classList.remove('spinning');
+      const choice = await openSyncConfirmModal({
+        title: 'Overwrite Local Changes?',
+        message:
+          res.message ||
+          'You have unpushed local changes. Pulling from the server will overwrite your local workspaces and tabs.',
+        meta: buildVersionMeta(res),
+        cancelLabel: 'Cancel',
+        primaryLabel: 'Pull & Overwrite Local',
+        primaryVariant: 'danger',
+      });
+      if (choice !== 'primary') {
+        return;
+      }
+      pullNowBtn.classList.add('spinning');
+      res = await browser.runtime.sendMessage({ type: 'PULL_NOW', force: true });
+    }
+
     if (res?.error) {
       renderSyncStatus({
         state: 'error',
         lastSyncTime: null,
         errorMessage: res.error,
       });
+    } else if (res?.status) {
+      renderSyncStatus(res.status);
     } else if (res && res.pulled) {
       renderSyncStatus({
-        state: 'synced',
+        state: isAutoSyncEnabled() ? 'synced' : 'manual',
         lastSyncTime: Date.now(),
         errorMessage: null,
+        autoSync: isAutoSyncEnabled(),
+        hasLocalChanges: false,
       });
     }
   } catch (err: any) {
@@ -1877,11 +2255,43 @@ pushNowBtn.addEventListener('click', async () => {
   renderSyncStatus({ state: 'syncing', lastSyncTime: null, errorMessage: null });
 
   try {
-    const updatedStatus = await browser.runtime.sendMessage({ type: 'PUSH_NOW' });
-    if (updatedStatus?.error) {
-      renderSyncStatus({ state: 'error', lastSyncTime: null, errorMessage: updatedStatus.error });
-    } else if (updatedStatus && typeof updatedStatus.state === 'string') {
-      renderSyncStatus(updatedStatus);
+    let res: PushNowResponse = await browser.runtime.sendMessage({ type: 'PUSH_NOW' });
+
+    if (res?.needsConfirmation) {
+      pushNowBtn.classList.remove('spinning');
+      if (res.status) {
+        renderSyncStatus(res.status);
+      }
+      const choice = await openSyncConfirmModal({
+        title: 'Server Has Newer Version',
+        message:
+          res.message ||
+          'The remote server has a newer version than your last sync. Pushing now will overwrite the remote server state.',
+        meta: buildVersionMeta(res),
+        cancelLabel: 'Cancel',
+        primaryLabel: 'Push & Overwrite Server',
+        primaryVariant: 'danger',
+      });
+      if (choice !== 'primary') {
+        return;
+      }
+      pushNowBtn.classList.add('spinning');
+      renderSyncStatus({ state: 'syncing', lastSyncTime: null, errorMessage: null });
+      res = await browser.runtime.sendMessage({ type: 'PUSH_NOW', force: true });
+    }
+
+    if (res?.error) {
+      renderSyncStatus({ state: 'error', lastSyncTime: null, errorMessage: res.error });
+    } else if (res?.status) {
+      renderSyncStatus(res.status);
+    } else if (res && typeof res.state === 'string') {
+      renderSyncStatus({
+        state: res.state,
+        lastSyncTime: res.lastSyncTime ?? null,
+        errorMessage: res.errorMessage ?? null,
+        autoSync: res.autoSync,
+        hasLocalChanges: res.hasLocalChanges,
+      });
     }
   } catch (err: any) {
     renderSyncStatus({ state: 'error', lastSyncTime: null, errorMessage: err?.message || 'Push failed' });
@@ -2087,16 +2497,20 @@ async function loadAndRenderDebugData(isLiveUpdate: boolean = false): Promise<vo
     if (diag) {
       const ver = diag.localVersionState?.version ?? 0;
       const state = diag.status?.state ?? 'idle';
+      const syncModeLabel = diag.settings?.autoSync === false ? 'Manual' : 'Auto';
+      const lastSyncedVer = diag.localVersionState?.lastSyncedVersion;
+      const lastSyncedVerStr = typeof lastSyncedVer === 'number' ? `v${lastSyncedVer}` : 'none';
+
       debugSyncVersion.textContent = `v${ver} (${state.toUpperCase()})`;
       debugSyncState.textContent = diag.status?.errorMessage
-        ? `Error: ${diag.status.errorMessage}`
-        : `State: ${state} • Last: ${diag.status?.lastSyncTime ? new Date(diag.status.lastSyncTime).toLocaleTimeString() : 'never'}`;
+        ? `Error: ${diag.status.errorMessage} • Mode: ${syncModeLabel}`
+        : `Mode: ${syncModeLabel} • State: ${state} • Last: ${diag.status?.lastSyncTime ? new Date(diag.status.lastSyncTime).toLocaleTimeString() : 'never'}`;
 
       const hasChanges = diag.localVersionState?.hasLocalChanges;
       debugLocalChanges.textContent = hasChanges ? 'Pending Changes' : 'Clean';
       debugLocalChanges.classList.remove('debug-metric-warning', 'debug-metric-positive');
       debugLocalChanges.classList.add(hasChanges ? 'debug-metric-warning' : 'debug-metric-positive');
-      debugInitialSync.textContent = `Initial sync: ${diag.localVersionState?.initialSyncCompleted ? 'completed' : 'pending'}`;
+      debugInitialSync.textContent = `Last synced: ${lastSyncedVerStr} • Initial sync: ${diag.localVersionState?.initialSyncCompleted ? 'completed' : 'pending'}`;
 
       debugServerUrl.textContent = diag.settings?.backendUrl || 'None';
       debugTabsCount.textContent = `${diag.workspacesCount} ws / ${diag.tabsCount} tabs`;
@@ -2432,18 +2846,24 @@ saveSettingsBtn.addEventListener('click', async () => {
     clientId: settingClientId.value.trim() || 'laptop-firefox-01',
     pollIntervalSeconds: 15,
     debounceDelayMs: typeof currentSettings?.debounceDelayMs === 'number' ? currentSettings.debounceDelayMs : 3000,
+    autoSync: currentSettings?.autoSync !== false,
   };
 
   await browser.storage.local.set({ settings: newSettings });
   currentSettings = newSettings;
 
   settingsFeedbackMsg.className = 'import-feedback feedback-mt success';
-  settingsFeedbackMsg.textContent = `Configuration saved (${rawUrl})`;
+  settingsFeedbackMsg.textContent =
+    newSettings.autoSync !== false
+      ? `Configuration saved (${rawUrl})`
+      : `Configuration saved (${rawUrl}). Manual mode active — click Push when ready to sync.`;
   settingsFeedbackMsg.classList.remove('hidden');
   saveSettingsBtn.disabled = false;
   saveSettingsBtn.textContent = 'Save Configuration';
 
-  pushNowBtn.click();
+  if (newSettings.autoSync !== false) {
+    pushNowBtn.click();
+  }
 });
 
 // Test Connection Action
@@ -2570,22 +2990,33 @@ executeDestroyBtn?.addEventListener('click', async () => {
     return;
   }
 
-  const confirmed = window.confirm(
-    'Are you sure you want to permanently delete all saved workspaces locally and on the remote server?\n\nThis will reset your local tabs and erase the remote state snapshot.'
-  );
-  if (!confirmed) {
+  const autoSync = isAutoSyncEnabled();
+  const choice = await openSyncConfirmModal({
+    title: autoSync ? 'Destroy All Workspaces?' : 'Destroy All Local Workspaces?',
+    message: autoSync
+      ? 'Are you sure you want to permanently delete all saved workspaces locally and on the remote server? This will reset your local tabs and erase the remote state snapshot.'
+      : 'Are you sure you want to permanently delete all saved local workspaces? Your remote server snapshot will remain untouched in Manual Mode.',
+    cancelLabel: 'Cancel',
+    primaryLabel: autoSync ? 'Destroy Local & Remote' : 'Destroy Local Workspaces',
+    primaryVariant: 'danger',
+  });
+  if (choice !== 'primary') {
     return;
   }
 
   executeDestroyBtn.disabled = true;
-  setDestroyButtonContent(executeDestroyBtn, 'Destroying all workspaces...', false);
+  setDestroyButtonContent(executeDestroyBtn, 'Destroying workspaces...', false);
   destroyFeedbackMsg.className = 'import-feedback feedback-mt hidden';
 
   try {
     const response = await browser.runtime.sendMessage({ type: 'DESTROY_ALL_WORKSPACES' });
     if (response && response.success) {
       destroyFeedbackMsg.className = 'import-feedback feedback-mt success';
-      destroyFeedbackMsg.textContent = response.message || 'All workspaces deleted locally and on remote server';
+      destroyFeedbackMsg.textContent =
+        response.message ||
+        (autoSync
+          ? 'All workspaces deleted locally and on remote server'
+          : 'All local workspaces deleted (remote server untouched)');
       destroyFeedbackMsg.classList.remove('hidden');
       confirmDestroyCheckbox.checked = false;
       await refreshState();
@@ -2599,8 +3030,12 @@ executeDestroyBtn?.addEventListener('click', async () => {
     destroyFeedbackMsg.textContent = `Failed to destroy workspaces: ${err.message}`;
     destroyFeedbackMsg.classList.remove('hidden');
   } finally {
-    executeDestroyBtn.disabled = false;
-    setDestroyButtonContent(executeDestroyBtn, 'Destroy All Workspaces (Local & Remote)', true);
+    executeDestroyBtn.disabled = !confirmDestroyCheckbox.checked;
+    setDestroyButtonContent(
+      executeDestroyBtn,
+      isAutoSyncEnabled() ? 'Destroy All Workspaces (Local & Remote)' : 'Destroy All Local Workspaces',
+      true
+    );
   }
 });
 
@@ -2956,6 +3391,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 // Reactively update popup UI when remote sync or background updates modify storage
 browser.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
+
+  if (changes.settings?.newValue) {
+    currentSettings = changes.settings.newValue;
+    updateAutoSyncUI(currentSettings.autoSync !== false);
+  }
 
   const hasWorkspaceChange = Boolean(changes.workspaces || changes.active_workspace_id);
   const hasSyncStatusChange = Boolean(changes.sync_status);
